@@ -89,7 +89,6 @@ public class FakeBase implements ClientModInitializer {
         if (pos1 == null || pos2 == null) { say("Erst pos1 und pos2 setzen."); return; }
         BlockPos min = BlockPos.min(pos1, pos2), max = BlockPos.max(pos1, pos2);
         int sx = max.getX() - min.getX() + 1, sy = max.getY() - min.getY() + 1, sz = max.getZ() - min.getZ() + 1;
-        if ((long) sx * sy * sz > 150_000) { say("Zu groß (max. 150000 Blöcke)."); return; }
         Vec3 p = mc.player.position();
         if (!new AABB(min.getX(), min.getY(), min.getZ(), max.getX() + 1, max.getY() + 1, max.getZ() + 1).contains(p)) {
             say("Stell dich zum Speichern in die Basis, an deinen Startpunkt."); return;

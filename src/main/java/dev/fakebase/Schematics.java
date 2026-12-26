@@ -18,7 +18,7 @@ import java.util.*;
 
 final class Schematics {
     record Base(int sx, int sy, int sz, Vec3 spawn, Map<BlockPos, BlockState> blocks) {}
-    private static final int MAX = 150_000;
+    private static final int MAX = Integer.MAX_VALUE; // technisches Java-Limit
 
     static Path find(String name) throws IOException {
         Path dir = FabricLoader.getInstance().getGameDir().resolve("schematics").normalize();
