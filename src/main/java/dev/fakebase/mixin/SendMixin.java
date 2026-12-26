@@ -20,7 +20,14 @@ public class SendMixin {
                 || p instanceof ServerboundUseItemOnPacket
                 || p instanceof ServerboundUseItemPacket
                 || p instanceof ServerboundInteractPacket
-                || p instanceof ServerboundSwingPacket)) {
+                || p instanceof ServerboundSwingPacket
+                || p instanceof ServerboundPlayerAbilitiesPacket
+                || p instanceof ServerboundContainerClickPacket
+                || p instanceof ServerboundContainerClosePacket
+                || p instanceof ServerboundContainerButtonClickPacket
+                || p instanceof ServerboundSetCreativeModeSlotPacket
+                || p instanceof ServerboundSetCarriedItemPacket
+                || p instanceof ServerboundPlaceRecipePacket)) {
             ci.cancel();
         }
     }
