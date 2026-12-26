@@ -1,0 +1,7 @@
+{
+  "required": true,
+  "package": "dev.fakebase.mixin",
+  "compatibilityLevel": "JAVA_21",
+  "client": ["SendMixin", "TeleportMixin"],
+  "injectors": { "defaultRequire": 1 }
+}
