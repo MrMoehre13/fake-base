@@ -3,6 +3,10 @@ package dev.fakebase;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.component.DataComponents;
+import net.minecraft.world.entity.projectile.FireworkRocketEntity;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.component.Fireworks;
 import net.minecraft.core.Direction;
 import net.minecraft.core.particles.ParticleTypes;
 import net.minecraft.world.entity.Entity;
@@ -43,7 +47,49 @@ final class Projectiles {
         Sounds.play(level, shot.pos, pearl ? "entity.ender_pearl.throw" : "entity.wind_charge.throw", 0.6f, 1);
     }
 
+    private static final class Rocket {
+        FireworkRocketEntity entity;
+        boolean boosting;
+        int left;
+    }
+
+    private static final List<Rocket> rockets = new ArrayList<>();
+
+    /** Mit from = null an den gleitenden Spieler gehängt, sonst Start vom Boden. */
+    static void firework(ClientLevel level, LocalPlayer p, ItemStack stack, Vec3 from) {
+        Fireworks data = stack.get(DataComponents.FIREWORKS);
+        Rocket rocket = new Rocket();
+        rocket.boosting = from == null;
+        // die Vanilla-Entity zeigt die Rakete und beschleunigt beim Gleiten selbst
+        rocket.entity = from == null ? new FireworkRocketEntity(level, stack.copyWithCount(1), p)
+                : new FireworkRocketEntity(level, from.x, from.y, from.z, stack.copyWithCount(1));
+        rocket.left = 10 * (1 + (data == null ? 1 : data.flightDuration()))
+                + level.getRandom().nextInt(6) + level.getRandom().nextInt(7);
+        rocket.entity.setId(FakeBase.fakeId());
+        level.addEntity(rocket.entity);
+        rockets.add(rocket);
+        Sounds.play(level, p.position(), "entity.firework_rocket.launch", 3, 1);
+    }
+
+    private static void rockets(ClientLevel level, LocalPlayer p) {
+        var it = rockets.iterator();
+        while (it.hasNext()) {
+            Rocket rocket = it.next();
+            if (--rocket.left > 0 && !rocket.entity.isRemoved()) continue;
+            it.remove();
+            FireworkRocketEntity e = rocket.entity;
+            Fireworks data = e.getItem().get(DataComponents.FIREWORKS);
+            level.removeEntity(e.getId(), Entity.RemovalReason.DISCARDED);
+            if (data == null || data.explosions().isEmpty()) continue;
+            Vec3 at = rocket.boosting ? p.position() : e.position();
+            level.createFireworks(at.x, at.y, at.z, 0, 0, 0, data.explosions());
+            // Raketen mit Sternen verletzen beim Gleiten, wie in Vanilla
+            if (rocket.boosting) Survival.hurt(level, p, 5 + 2 * data.explosions().size());
+        }
+    }
+
     static void tick(ClientLevel level, LocalPlayer p) {
+        rockets(level, p);
         var it = shots.iterator();
         while (it.hasNext()) {
             Shot shot = it.next();
@@ -95,5 +141,8 @@ final class Projectiles {
         if (level != null)
             shots.forEach(s -> level.removeEntity(s.entity.getId(), Entity.RemovalReason.DISCARDED));
         shots.clear();
+        if (level != null)
+            rockets.forEach(r -> level.removeEntity(r.entity.getId(), Entity.RemovalReason.DISCARDED));
+        rockets.clear();
     }
 }

@@ -3,7 +3,9 @@ package dev.fakebase;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.player.LocalPlayer;
+import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
+import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.core.particles.ParticleTypes;
 import net.minecraft.tags.FluidTags;
@@ -20,7 +22,8 @@ import net.minecraft.world.phys.Vec3;
 /** Eigenes Leben, Hunger und Schaden in der Simulation. Echter Schaden beendet Fake Base sofort. */
 public final class Survival {
     private static float realHealth, realSaturation, realAbsorption, health, exhaustion;
-    private static int realFood, air, invulnerable, regenTicks, clock, eatTicks, lungeWait;
+    private static int realFood, air, invulnerable, regenTicks, clock, eatTicks, lungeWait, windAge;
+    private static double glideSpeed;
     private static double fall, lastY;
     private static double windY = Double.NaN; // Fallschaden zählt nach einem Windstoß erst unterhalb davon
     private static Vec3 lastPos = Vec3.ZERO;
@@ -77,6 +80,7 @@ public final class Survival {
     }
 
     static void boosted(double y) {
+        windAge = 0; // direkt nach dem Stoß steht man noch am Boden
         windY = y;
         fall = 0;
     }
@@ -175,6 +179,13 @@ public final class Survival {
         Sounds.play(level, p.position(), "item.spear.lunge_" + Math.min(3, power), 1, 1);
     }
 
+    private static int enchantment(LocalPlayer p, EquipmentSlot slot, String name) {
+        var enchantments = p.getItemBySlot(slot).getEnchantments();
+        for (Holder<Enchantment> e : enchantments.keySet())
+            if (e.getRegisteredName().equals("minecraft:" + name)) return enchantments.getLevel(e);
+        return 0;
+    }
+
     static void tick(Minecraft mc, ClientLevel level, LocalPlayer p) {
         clock++;
         if (invulnerable > 0) invulnerable--;
@@ -195,23 +206,31 @@ public final class Survival {
         if (wasGround && !ground && p.getDeltaMovement().y > 0) exhaust(p.isSprinting() ? 0.2f : 0.05f);
         boolean soft = p.isInWater() || p.onClimbable() || p.getAbilities().flying
                 || p.isFallFlying() && p.getDeltaMovement().y > -0.5;
+        var in = level.getBlockState(p.blockPosition());
+        boolean caught = in.is(Blocks.COBWEB) || in.is(Blocks.POWDER_SNOW) || in.is(Blocks.SWEET_BERRY_BUSH);
+        soft |= caught;
+        windAge++;
         if (soft) {
             fall = 0;
             windY = Double.NaN;
         } else if (y < lastY) fall += lastY - y;
         else if (y > lastY && !ground) fall = 0;
-        if (ground) {
+        if (ground && windAge > 5) {
             double height = Double.isNaN(windY) ? fall : Math.min(fall, Math.max(0, windY - y));
             var under = level.getBlockState(p.blockPosition().below());
             if (height > 3 && !soft && !(under.is(Blocks.SLIME_BLOCK) && !p.isCrouching())) {
                 float damage = (float) Math.ceil(height - 3);
                 if (under.is(Blocks.HAY_BLOCK) || under.is(Blocks.HONEY_BLOCK)) damage *= 0.2f;
                 Sounds.play(level, p.position(), "entity.player.big_fall", 1, 1);
-                hurt(level, p, damage);
+                hurt(level, p, damage * (1 - 0.12f * enchantment(p, EquipmentSlot.FEET, "feather_falling")));
             }
             fall = 0;
             windY = Double.NaN;
         }
+        // Mit der Elytra gegen eine Wand
+        double speed = p.getDeltaMovement().horizontalDistance();
+        if (p.isFallFlying() && p.horizontalCollision) hurt(level, p, (float) ((glideSpeed - speed) * 10 - 3));
+        glideSpeed = p.isFallFlying() ? speed : 0;
         wasGround = ground;
         lastY = y;
         lastPos = p.position();
@@ -227,6 +246,16 @@ public final class Survival {
         p.setAirSupply(air);
         if (p.isInWall() && clock % 10 == 0) hurt(level, p, 1);
         if (p.isInLava() && clock % 10 == 0) hurt(level, p, 4);
+        if (clock % 10 != 0) return;
+        var in = level.getBlockState(p.blockPosition());
+        if (in.is(Blocks.FIRE) || in.is(Blocks.SOUL_FIRE)) hurt(level, p, 1);
+        if (p.onGround() && !p.isCrouching() && level.getBlockState(p.blockPosition().below()).is(Blocks.MAGMA_BLOCK))
+            hurt(level, p, 1);
+        for (BlockPos pos : BlockPos.betweenClosed(p.getBoundingBox().inflate(0.01)))
+            if (level.getBlockState(pos).is(Blocks.CACTUS)) {
+                hurt(level, p, 1);
+                break;
+            }
     }
 
     private static void hunger(ClientLevel level, LocalPlayer p) {

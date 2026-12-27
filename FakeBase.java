@@ -378,7 +378,19 @@ public class FakeBase implements ClientModInitializer {
         if (stack.is(Items.FIREWORK_ROCKET) && p.isFallFlying()) {
             if (useDelay == 0) {
                 useDelay = 20;
-                p.setDeltaMovement(p.getLookAngle().scale(1.7));
+                Projectiles.firework(level, p, stack, null);
+                p.swing(hand);
+                if (!p.isCreative()) stack.shrink(1);
+            }
+            return true;
+        }
+        if (stack.is(Items.FIREWORK_ROCKET)) { // Start von einem Block aus
+            if (useDelay == 0 && p.pick(p.blockInteractionRange(), 1, false) instanceof BlockHitResult hit
+                    && hit.getType() != HitResult.Type.MISS) {
+                useDelay = 10;
+                Vec3 side = Vec3.atLowerCornerOf(hit.getDirection().getUnitVec3i()).scale(0.15);
+                Projectiles.firework(level, p, stack, hit.getLocation().add(side));
+                p.swing(hand);
                 if (!p.isCreative()) stack.shrink(1);
             }
             return true;
