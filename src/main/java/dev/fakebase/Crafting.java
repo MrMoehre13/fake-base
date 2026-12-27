@@ -1,0 +1,76 @@
+package dev.fakebase;
+
+import net.fabricmc.loader.api.FabricLoader;
+import net.minecraft.client.Minecraft;
+import net.minecraft.nbt.*;
+import net.minecraft.resources.RegistryOps;
+import net.minecraft.world.inventory.AbstractContainerMenu;
+import net.minecraft.world.inventory.CraftingMenu;
+import net.minecraft.world.inventory.InventoryMenu;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.crafting.*;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+
+/** Der Client kennt keine Rezepte: Sie werden im Singleplayer exportiert und später lokal geprüft. */
+final class Crafting {
+    private static final Path FILE = FabricLoader.getInstance().getConfigDir().resolve("fake_base_recipes.nbt");
+    private static List<CraftingRecipe> recipes;
+
+    static void export(Minecraft mc) throws IOException {
+        var server = mc.getSingleplayerServer();
+        if (server == null) return; // alte Datei behalten
+        CompoundTag root = server.submit(() -> {
+            RegistryOps<Tag> ops = server.registryAccess().createSerializationContext(NbtOps.INSTANCE);
+            ListTag list = new ListTag();
+            for (RecipeHolder<?> holder : server.getRecipeManager().getRecipes()) {
+                if (holder.value() instanceof CraftingRecipe)
+                    Recipe.CODEC.encodeStart(ops, holder.value()).result().ifPresent(list::add);
+            }
+            CompoundTag tag = new CompoundTag();
+            tag.put("recipes", list);
+            return tag;
+        }).join();
+        NbtIo.writeCompressed(root, FILE);
+        recipes = null;
+    }
+
+    private static void load(Minecraft mc) {
+        recipes = new ArrayList<>();
+        if (!Files.exists(FILE)) return;
+        try {
+            RegistryOps<Tag> ops = mc.player.registryAccess().createSerializationContext(NbtOps.INSTANCE);
+            for (Tag tag : NbtIo.readCompressed(FILE, NbtAccounter.unlimitedHeap()).getListOrEmpty("recipes")) {
+                Recipe.CODEC.parse(ops, tag).result().ifPresent(r -> {
+                    if (r instanceof CraftingRecipe c) recipes.add(c);
+                });
+            }
+        } catch (IOException ignored) {
+            // ohne Rezeptdatei bleibt das Ergebnisfeld leer
+        }
+    }
+
+    static void tick(Minecraft mc) {
+        AbstractContainerMenu menu = mc.player.containerMenu;
+        int size = menu instanceof CraftingMenu ? 3 : menu instanceof InventoryMenu ? 2 : 0;
+        if (size == 0) return;
+        if (recipes == null) load(mc);
+        List<ItemStack> grid = new ArrayList<>();
+        for (int i = 1; i <= size * size; i++) grid.add(menu.getSlot(i).getItem());
+        CraftingInput input = CraftingInput.of(size, size, grid);
+        ItemStack result = ItemStack.EMPTY;
+        if (!input.isEmpty()) {
+            for (CraftingRecipe r : recipes) {
+                if (r.matches(input, mc.level)) {
+                    result = r.assemble(input, mc.player.registryAccess());
+                    break;
+                }
+            }
+        }
+        if (!ItemStack.matches(menu.getSlot(0).getItem(), result)) menu.getSlot(0).set(result);
+    }
+}

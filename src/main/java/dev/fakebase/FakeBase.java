@@ -33,6 +33,20 @@ import net.minecraft.world.inventory.FurnaceMenu;
 import net.minecraft.world.level.block.BarrelBlock;
 import net.minecraft.world.level.block.ShulkerBoxBlock;
 import net.minecraft.world.level.block.state.properties.ChestType;
+import net.minecraft.ChatFormatting;
+import net.minecraft.client.gui.screens.inventory.AnvilScreen;
+import net.minecraft.client.gui.screens.inventory.DispenserScreen;
+import net.minecraft.client.gui.screens.inventory.EnchantmentScreen;
+import net.minecraft.client.gui.screens.inventory.HopperScreen;
+import net.minecraft.core.particles.ParticleTypes;
+import net.minecraft.sounds.SoundEvents;
+import net.minecraft.sounds.SoundSource;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.boss.enderdragon.EndCrystal;
+import net.minecraft.world.inventory.AnvilMenu;
+import net.minecraft.world.inventory.DispenserMenu;
+import net.minecraft.world.inventory.EnchantmentMenu;
+import net.minecraft.world.inventory.HopperMenu;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.world.item.BlockItem;
@@ -71,6 +85,9 @@ public class FakeBase implements ClientModInitializer {
     private static boolean keyWasDown, invWasDown;
     private static int breakDelay, useDelay;
     private static BlockPos mining;
+    private static final ArrayDeque<Map.Entry<BlockPos, BlockState>> pending = new ArrayDeque<>();
+    private static final List<EndCrystal> crystals = new ArrayList<>();
+    private static int perTick, nextId = -1000;
     private static float progress;
     private static long lastMine;
     private static boolean mayFly, flying;
@@ -138,6 +155,15 @@ public class FakeBase implements ClientModInitializer {
                     BlockState o = level.getBlockState(other);
                     if (o.is(next.getBlock())) set(other, o.cycle(toggle));
                 }
+            } else if (stack.is(Items.END_CRYSTAL) && inside(clicked) && (state.is(Blocks.OBSIDIAN) || state.is(Blocks.BEDROCK))
+                    && level.getBlockState(clicked.above()).isAir()) {
+                EndCrystal crystal = new EndCrystal(level, clicked.getX() + 0.5, clicked.getY() + 1, clicked.getZ() + 0.5);
+                crystal.setShowBottom(false);
+                crystal.setId(nextId--);
+                level.addEntity(crystal);
+                crystals.add(crystal);
+                if (!p.isCreative()) stack.shrink(1);
+                return InteractionResult.FAIL;
             } else if (!p.isShiftKeyDown() && inside(clicked) && openGui(p, clicked, state)) {
                 return InteractionResult.FAIL;
             } else if (useItem((LocalPlayer) p, hand)) {
@@ -162,7 +188,10 @@ public class FakeBase implements ClientModInitializer {
             if (active && w.isClientSide()) useItem((LocalPlayer) p, h);
             return block(w.isClientSide());
         });
-        AttackEntityCallback.EVENT.register((p, w, h, e, hit) -> block(w.isClientSide()));
+        AttackEntityCallback.EVENT.register((p, w, h, e, hit) -> {
+            if (active && w.isClientSide() && crystals.remove(e)) explode(e);
+            return block(w.isClientSide());
+        });
         UseEntityCallback.EVENT.register((p, w, h, e, hit) -> block(w.isClientSide()));
 
         ClientPlayConnectionEvents.DISCONNECT.register((handler, mc) -> reset());
@@ -199,12 +228,52 @@ public class FakeBase implements ClientModInitializer {
             for (int i = 0; i < 3; i++) menu.getSlot(i).set(box.getItem(i).copy());
             p.containerMenu = menu;
             mc.setScreen(new FurnaceScreen(menu, inv, title));
+        } else if (state.is(Blocks.HOPPER)) {
+            HopperMenu menu = new HopperMenu(0, inv, container(pos, 5));
+            p.containerMenu = menu;
+            mc.setScreen(new HopperScreen(menu, inv, title));
+        } else if (state.is(Blocks.DISPENSER) || state.is(Blocks.DROPPER)) {
+            DispenserMenu menu = new DispenserMenu(0, inv, container(pos, 9));
+            p.containerMenu = menu;
+            mc.setScreen(new DispenserScreen(menu, inv, title));
+        } else if (state.is(Blocks.ANVIL) || state.is(Blocks.CHIPPED_ANVIL) || state.is(Blocks.DAMAGED_ANVIL)) {
+            AnvilMenu menu = new AnvilMenu(0, inv);
+            p.containerMenu = menu;
+            mc.setScreen(new AnvilScreen(menu, inv, title));
+        } else if (state.is(Blocks.ENCHANTING_TABLE)) {
+            EnchantmentMenu menu = new EnchantmentMenu(0, inv);
+            p.containerMenu = menu;
+            mc.setScreen(new EnchantmentScreen(menu, inv, title));
         } else return false;
         return true;
     }
 
     private static SimpleContainer container(BlockPos pos, int size) {
         return chests.computeIfAbsent(pos.immutable(), k -> new SimpleContainer(size));
+    }
+
+    private static void title(String text) {
+        Minecraft mc = Minecraft.getInstance();
+        mc.gui.setTimes(8, 40, 12);
+        mc.gui.setSubtitle(Component.literal("MADE BY WW CLAUDE WW").withStyle(ChatFormatting.GRAY));
+        mc.gui.setTitle(Component.literal(text).withStyle(ChatFormatting.AQUA, ChatFormatting.BOLD));
+    }
+
+    private static void explode(Entity crystal) {
+        level.removeEntity(crystal.getId(), Entity.RemovalReason.DISCARDED);
+        BlockPos center = crystal.blockPosition();
+        level.addParticle(ParticleTypes.EXPLOSION_EMITTER, crystal.getX(), crystal.getY(), crystal.getZ(), 0, 0, 0);
+        level.playLocalSound(crystal.getX(), crystal.getY(), crystal.getZ(), SoundEvents.GENERIC_EXPLODE.value(),
+                SoundSource.BLOCKS, 4, 1, false);
+        for (BlockPos pos : BlockPos.betweenClosed(center.offset(-4, -4, -4), center.offset(4, 4, 4))) {
+            BlockState state = level.getBlockState(pos);
+            if (inside(pos) && !state.isAir() && state.getBlock().getExplosionResistance() < 9
+                    && pos.distSqr(center) <= 8 + level.getRandom().nextInt(9))
+                set(pos.immutable(), Blocks.AIR.defaultBlockState());
+        }
+        Player p = Minecraft.getInstance().player;
+        Vec3 away = p.position().subtract(crystal.position());
+        if (away.length() < 8) p.setDeltaMovement(away.normalize().scale((8 - away.length()) / 6).add(0, 0.3, 0));
     }
 
     private static void stopMining() {
@@ -221,6 +290,14 @@ public class FakeBase implements ClientModInitializer {
             if (useDelay == 0 && (p.getFoodData().needsFood() || food.canAlwaysEat())) {
                 useDelay = 32;
                 p.getFoodData().eat(food);
+                if (!p.isCreative()) stack.shrink(1);
+            }
+            return true;
+        }
+        if (stack.is(Items.FIREWORK_ROCKET) && p.isFallFlying()) {
+            if (useDelay == 0) {
+                useDelay = 20;
+                p.setDeltaMovement(p.getLookAngle().scale(1.7));
                 if (!p.isCreative()) stack.shrink(1);
             }
             return true;
@@ -281,6 +358,14 @@ public class FakeBase implements ClientModInitializer {
         }
         keyWasDown = down;
         if (!active) return;
+        if (mc.player != null && mc.level == level) Crafting.tick(mc);
+        for (int i = 0; i < perTick && !pending.isEmpty() && mc.level == level; i++) {
+            var e = pending.poll();
+            set(e.getKey(), e.getValue());
+            if (i % Math.max(1, perTick / 8) == 0 && !e.getValue().isAir())
+                level.addParticle(ParticleTypes.END_ROD, e.getKey().getX() + 0.5, e.getKey().getY() + 1,
+                        e.getKey().getZ() + 0.5, 0, 0.05, 0);
+        }
         if (mc.player == null || mc.level != level) { reset(); return; }
         if (mc.player.getHealth() < health) disable(mc, "Schaden");
         else if (!bounds.contains(mc.player.position())) disable(mc, "Bereich verlassen");
@@ -305,6 +390,7 @@ public class FakeBase implements ClientModInitializer {
         try {
             Files.write(FILE, lines);
             int count = ChestStore.save(mc, min, max);
+            Crafting.export(mc);
             schematic = null;
             say(count < 0 ? "Basis gespeichert, Kisteninhalte nur im Singleplayer." : "Basis gespeichert, " + count + " Behälter.");
         }
@@ -332,16 +418,23 @@ public class FakeBase implements ClientModInitializer {
             foodLevel = mc.player.getFoodData().getFoodLevel();
             saturation = mc.player.getFoodData().getSaturationLevel();
             FakeInventory.apply(mc.player);
-            mc.player.getAbilities().mayfly = true;
-            base.blocks().forEach((rel, state) -> {
-                BlockPos at = origin.offset(rel);
-                originals.putIfAbsent(at, level.getBlockState(at));
-                level.setBlock(at, state, 18);
-            });
+            mc.player.getAbilities().mayfly = false;
+            mc.player.getAbilities().flying = false;
+            int floor = (int) Math.floor(base.spawn().y);
+            pending.clear();
+            base.blocks().entrySet().stream()
+                    .sorted(Comparator.comparingInt((Map.Entry<BlockPos, BlockState> e) -> e.getKey().getY()))
+                    .forEach(e -> pending.add(Map.entry(origin.offset(e.getKey()), e.getValue())));
+            // Boden sofort setzen, damit man nicht fällt; der Rest baut sich in ca. 3 Sekunden auf
+            while (!pending.isEmpty() && pending.peek().getKey().getY() < origin.getY() + floor) {
+                var e = pending.poll();
+                set(e.getKey(), e.getValue());
+            }
+            perTick = Math.max(1, pending.size() / 60);
             if (schematic == null) ChestStore.load(mc, origin, chests);
             Vec3 spawn = base.spawn().add(origin.getX(), origin.getY(), origin.getZ());
             mc.player.snapTo(spawn.x, spawn.y, spawn.z, realYaw, realPitch);
-            say("Fake Base an");
+            title("Fake-Base Aktiv");
         } catch (Exception e) {
             disable(mc, "Fehler");
             say("Konnte Basis nicht laden: " + e.getMessage());
@@ -354,6 +447,8 @@ public class FakeBase implements ClientModInitializer {
             originals.forEach((pos, state) -> level.setBlock(pos, state, 18));
             mc.player.closeContainer();
             stopMining();
+            pending.clear();
+            crystals.forEach(c -> level.removeEntity(c.getId(), Entity.RemovalReason.DISCARDED));
             FakeInventory.restore(mc.player);
             mc.player.getAbilities().mayfly = mayFly;
             mc.player.getAbilities().flying = flying;
@@ -361,7 +456,8 @@ public class FakeBase implements ClientModInitializer {
             mc.player.getFoodData().setSaturation(saturation);
             mc.player.snapTo(realPos.x, realPos.y, realPos.z, realYaw, realPitch);
             mc.player.setDeltaMovement(Vec3.ZERO);
-            say("Fake Base aus (" + reason + ")");
+            title("FAKE-Base Deaktiviert");
+            say("Grund: " + reason);
         }
         reset();
     }
@@ -369,6 +465,8 @@ public class FakeBase implements ClientModInitializer {
     private static void reset() {
         active = false;
         originals.clear();
+        pending.clear();
+        crystals.clear();
         chests.clear();
         mining = null;
         level = null;
