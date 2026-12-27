@@ -42,7 +42,7 @@ final class Redstone {
         if (b instanceof RedStoneWireBlock || attached(b) || b instanceof RedstoneLampBlock
                 || b instanceof ObserverBlock || b instanceof PistonBaseBlock || b instanceof PistonHeadBlock
                 || b instanceof DoorBlock || b instanceof TrapDoorBlock || b instanceof FenceGateBlock
-                || b instanceof TntBlock) parts.add(p);
+                || b instanceof TntBlock || b instanceof NoteBlock || b instanceof CopperBulbBlock) parts.add(p);
         else parts.remove(p);
         touched.add(p);
     }
@@ -68,8 +68,20 @@ final class Redstone {
         else if (s.getBlock() instanceof ComparatorBlock) {
             FakeBase.set(pos, s.cycle(BlockStateProperties.MODE_COMPARATOR));
             click(level, pos, 0.55f);
+        } else if (s.getBlock() instanceof NoteBlock) {
+            BlockState tuned = s.cycle(BlockStateProperties.NOTE);
+            FakeBase.set(pos, tuned);
+            note(level, pos, tuned);
         } else return false;
         return true;
+    }
+
+    private static void note(ClientLevel level, BlockPos p, BlockState s) {
+        if (!level.getBlockState(p.above()).isAir()) return; // verdeckte Notenblöcke sind stumm
+        float pitch = NoteBlock.getPitchFromNote(s.getValue(BlockStateProperties.NOTE));
+        level.playLocalSound(p.getX() + 0.5, p.getY() + 0.5, p.getZ() + 0.5,
+                s.getValue(BlockStateProperties.NOTEBLOCK_INSTRUMENT).getSoundEvent().value(),
+                SoundSource.RECORDS, 3, pitch, false);
     }
 
     private static void press(ClientLevel level, BlockPos pos) {
@@ -220,6 +232,7 @@ final class Redstone {
     private static int analog(ClientLevel level, BlockPos p) {
         BlockState s = level.getBlockState(p);
         Block b = s.getBlock();
+        if (b instanceof CopperBulbBlock) return s.getValue(BlockStateProperties.LIT) ? 15 : 0;
         if (b instanceof ComposterBlock) return s.getValue(BlockStateProperties.LEVEL_COMPOSTER);
         if (b instanceof CakeBlock) return (7 - s.getValue(BlockStateProperties.BITES)) * 2;
         if (!(b instanceof ChestBlock || b instanceof BarrelBlock || b instanceof ShulkerBoxBlock
@@ -421,6 +434,20 @@ final class Redstone {
             Block b = s.getBlock();
             if (b instanceof TntBlock) {
                 if (level.hasNeighborSignal(p)) ignite.add(p);
+            } else if (b instanceof NoteBlock) {
+                // der Zustandswechsel ist wichtig: Observer reagieren darauf
+                boolean on = level.hasNeighborSignal(p);
+                if (s.getValue(BlockStateProperties.POWERED) != on) {
+                    next.put(p, s.setValue(BlockStateProperties.POWERED, on));
+                    if (on) note(level, p, s);
+                }
+            } else if (b instanceof CopperBulbBlock) {
+                boolean on = level.hasNeighborSignal(p);
+                if (s.getValue(BlockStateProperties.POWERED) != on) {
+                    BlockState flipped = s.setValue(BlockStateProperties.POWERED, on);
+                    if (on) flipped = flipped.cycle(BlockStateProperties.LIT);
+                    next.put(p, flipped);
+                }
             } else if (b instanceof RedstoneTorchBlock) {
                 if (s.getValue(BlockStateProperties.LIT) != torchLit(level, p, s)) schedule(p, 2);
             } else if (b instanceof RedstoneLampBlock) {

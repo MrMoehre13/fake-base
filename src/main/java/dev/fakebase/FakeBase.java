@@ -511,6 +511,7 @@ public class FakeBase implements ClientModInitializer {
             }
             perTick = Math.max(1, pending.size() / 60);
             if (schematic == null) ChestStore.load(mc, origin, chests);
+            else Schematics.fill(mc, origin, base, chests);
             Vec3 spawn = base.spawn().add(origin.getX(), origin.getY(), origin.getZ());
             mc.player.snapTo(spawn.x, spawn.y, spawn.z, realYaw, realPitch);
             Glass.show("Fake Base aktiv");

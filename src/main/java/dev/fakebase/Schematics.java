@@ -1,6 +1,11 @@
 package dev.fakebase;
 
 import net.fabricmc.loader.api.FabricLoader;
+import net.minecraft.client.Minecraft;
+import net.minecraft.resources.RegistryOps;
+import net.minecraft.world.SimpleContainer;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.block.*;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.commands.arguments.blocks.BlockStateParser;
 import net.minecraft.core.BlockPos;
@@ -17,7 +22,7 @@ import java.nio.file.Path;
 import java.util.*;
 
 final class Schematics {
-    record Base(int sx, int sy, int sz, Vec3 spawn, Map<BlockPos, BlockState> blocks) {}
+    record Base(int sx, int sy, int sz, Vec3 spawn, Map<BlockPos, BlockState> blocks, Map<BlockPos, CompoundTag> boxes) {}
     private static final int MAX = Integer.MAX_VALUE; // technisches Java-Limit
 
     static Path find(String name) throws IOException {
@@ -40,7 +45,7 @@ final class Schematics {
                     Block.stateById(Integer.parseInt(s[3])));
         }
         return new Base(Integer.parseInt(h[0]), Integer.parseInt(h[1]), Integer.parseInt(h[2]),
-                new Vec3(Double.parseDouble(h[3]), Double.parseDouble(h[4]), Double.parseDouble(h[5])), blocks);
+                new Vec3(Double.parseDouble(h[3]), Double.parseDouble(h[4]), Double.parseDouble(h[5])), blocks, Map.of());
     }
 
     static Base load(ClientLevel level, String name) throws Exception {
@@ -48,12 +53,35 @@ final class Schematics {
         CompoundTag root = NbtIo.readCompressed(file, NbtAccounter.unlimitedHeap());
         HolderLookup<Block> lookup = level.holderLookup(Registries.BLOCK);
         Map<BlockPos, BlockState> blocks = new HashMap<>();
-        if (file.toString().endsWith(".litematic")) litematic(root, lookup, blocks);
-        else schem(root, lookup, blocks);
-        return normalize(blocks);
+        Map<BlockPos, CompoundTag> boxes = new HashMap<>();
+        if (file.toString().endsWith(".litematic")) litematic(root, lookup, blocks, boxes);
+        else schem(root, lookup, blocks, boxes);
+        return normalize(blocks, boxes);
     }
 
-    private static void schem(CompoundTag root, HolderLookup<Block> lookup, Map<BlockPos, BlockState> out) throws Exception {
+    /** Füllt Kisten, Trichter, Werfer usw. mit dem Inhalt aus der Schematic. */
+    static void fill(Minecraft mc, BlockPos origin, Base base, Map<BlockPos, SimpleContainer> out) {
+        RegistryOps<Tag> ops = mc.player.registryAccess().createSerializationContext(NbtOps.INSTANCE);
+        base.boxes().forEach((rel, tag) -> {
+            BlockState state = base.blocks().get(rel);
+            if (state == null) return;
+            Block b = state.getBlock();
+            int size = b instanceof HopperBlock || b instanceof BrewingStandBlock ? 5
+                    : b instanceof DispenserBlock || b instanceof CrafterBlock ? 9
+                    : b instanceof AbstractFurnaceBlock ? 3 : 27;
+            SimpleContainer box = new SimpleContainer(size);
+            ListTag items = tag.getListOrEmpty("Items");
+            for (int i = 0; i < items.size(); i++) {
+                CompoundTag item = items.getCompoundOrEmpty(i);
+                int slot = item.getByteOr("Slot", (byte) 0) & 255;
+                if (slot < size) ItemStack.CODEC.parse(ops, item).result().ifPresent(stack -> box.setItem(slot, stack));
+            }
+            out.put(origin.offset(rel), box);
+        });
+    }
+
+    private static void schem(CompoundTag root, HolderLookup<Block> lookup, Map<BlockPos, BlockState> out,
+            Map<BlockPos, CompoundTag> boxes) throws Exception {
         CompoundTag s = root.contains("Schematic") ? root.getCompoundOrEmpty("Schematic") : root;
         int w = s.getShortOr("Width", (short) 0) & 0xFFFF, h = s.getShortOr("Height", (short) 0) & 0xFFFF,
                 l = s.getShortOr("Length", (short) 0) & 0xFFFF;
@@ -65,6 +93,14 @@ final class Schematics {
         for (String key : pal.keySet()) {
             states.put(pal.getIntOr(key, 0), BlockStateParser.parseForBlock(lookup, key, false).blockState());
         }
+        ListTag entities = box.getListOrEmpty("BlockEntities");
+        for (int i = 0; i < entities.size(); i++) {
+            CompoundTag e = entities.getCompoundOrEmpty(i);
+            int[] at = e.getIntArray("Pos").orElse(null);
+            CompoundTag content = e.contains("Data") ? e.getCompoundOrEmpty("Data") : e;
+            if (at != null && at.length == 3 && content.contains("Items"))
+                boxes.put(new BlockPos(at[0], at[1], at[2]), content);
+        }
         byte[] data = box.getByteArray(v3 ? "Data" : "BlockData").orElseThrow();
         int pos = 0;
         for (int i = 0; i < w * h * l; i++) {
@@ -75,7 +111,8 @@ final class Schematics {
         }
     }
 
-    private static void litematic(CompoundTag root, HolderLookup<Block> lookup, Map<BlockPos, BlockState> out) throws IOException {
+    private static void litematic(CompoundTag root, HolderLookup<Block> lookup, Map<BlockPos, BlockState> out,
+            Map<BlockPos, CompoundTag> boxes) throws IOException {
         CompoundTag regions = root.getCompoundOrEmpty("Regions");
         long total = 0;
         for (String name : regions.keySet()) {
@@ -87,6 +124,12 @@ final class Schematics {
             check(total);
             BlockPos min = new BlockPos(p.getIntOr("x", 0) + (x < 0 ? x + 1 : 0),
                     p.getIntOr("y", 0) + (y < 0 ? y + 1 : 0), p.getIntOr("z", 0) + (z < 0 ? z + 1 : 0));
+            ListTag entities = r.getListOrEmpty("TileEntities");
+            for (int i = 0; i < entities.size(); i++) {
+                CompoundTag e = entities.getCompoundOrEmpty(i);
+                if (e.contains("Items"))
+                    boxes.put(min.offset(e.getIntOr("x", 0), e.getIntOr("y", 0), e.getIntOr("z", 0)), e);
+            }
             ListTag pal = r.getListOrEmpty("BlockStatePalette");
             List<BlockState> states = new ArrayList<>();
             for (int i = 0; i < pal.size(); i++) states.add(NbtUtils.readBlockState(lookup, pal.getCompoundOrEmpty(i)));
@@ -107,7 +150,7 @@ final class Schematics {
     }
 
     /** Verschiebt auf 0/0/0 und sucht einen freien Stehplatz möglichst mittig und weit unten. */
-    private static Base normalize(Map<BlockPos, BlockState> in) throws IOException {
+    private static Base normalize(Map<BlockPos, BlockState> in, Map<BlockPos, CompoundTag> inBoxes) throws IOException {
         int x0 = Integer.MAX_VALUE, y0 = x0, z0 = x0, x1 = Integer.MIN_VALUE, y1 = x1, z1 = x1;
         for (BlockPos p : in.keySet()) {
             x0 = Math.min(x0, p.getX()); y0 = Math.min(y0, p.getY()); z0 = Math.min(z0, p.getZ());
@@ -125,7 +168,9 @@ final class Schematics {
             if (score < bestScore) { bestScore = score; best = feet; }
         }
         if (best == null) throw new IOException("Kein freier Startplatz in der Schematic");
-        return new Base(sx, sy, sz, new Vec3(best.getX() + 0.5, best.getY(), best.getZ() + 0.5), blocks);
+        Map<BlockPos, CompoundTag> boxes = new HashMap<>();
+        for (var e : inBoxes.entrySet()) boxes.put(e.getKey().offset(-x0, -y0, -z0), e.getValue());
+        return new Base(sx, sy, sz, new Vec3(best.getX() + 0.5, best.getY(), best.getZ() + 0.5), blocks, boxes);
     }
 
     private static boolean free(Map<BlockPos, BlockState> blocks, BlockPos p) {
