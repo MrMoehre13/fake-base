@@ -5,6 +5,15 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Hochgeladene Dateien einsortieren
+        run: |
+          for f in *.java; do
+            [ -e "$f" ] || continue
+            if grep -q '^package dev.fakebase.mixin' "$f"; then mv "$f" src/main/java/dev/fakebase/mixin/; else mv "$f" src/main/java/dev/fakebase/; fi
+          done
+          for f in fabric.mod.json fake_base.mixins.json; do
+            if [ -e "$f" ]; then mv "$f" src/main/resources/; fi
+          done
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
