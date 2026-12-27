@@ -4,6 +4,10 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.sounds.SoundEvents;
+import net.minecraft.sounds.SoundSource;
+import net.minecraft.world.inventory.BrewingStandMenu;
+import net.minecraft.world.item.Item;
 import net.minecraft.world.CompoundContainer;
 import net.minecraft.world.Container;
 import net.minecraft.world.SimpleContainer;
@@ -18,9 +22,13 @@ import net.minecraft.world.level.block.state.properties.ChestType;
 
 import java.util.*;
 
-/** Öfen, Trichter, Werfer und Spender, nur lokal. */
+/** Öfen, Trichter, Werfer, Spender und Braustände, nur lokal. */
 final class Machines {
     private static final class Heat { int lit, duration, progress, total; }
+    private static final class Brew { int fuel, time; Item ingredient; }
+    private static final Map<BlockPos, Brew> brewing = new HashMap<>();
+    private static BrewingStandMenu brewMenu;
+    private static BlockPos brewPos;
 
     private static final Set<BlockPos> machines = new HashSet<>();
     private static final Map<BlockPos, Heat> furnaces = new HashMap<>();
@@ -30,7 +38,8 @@ final class Machines {
 
     static void track(BlockPos pos, BlockState state) {
         Block b = state.getBlock();
-        if (b instanceof AbstractFurnaceBlock || b instanceof HopperBlock || b instanceof DispenserBlock)
+        if (b instanceof AbstractFurnaceBlock || b instanceof HopperBlock || b instanceof DispenserBlock
+                || b instanceof BrewingStandBlock)
             machines.add(pos.immutable());
         else machines.remove(pos);
     }
@@ -38,6 +47,8 @@ final class Machines {
     static void clear() {
         machines.clear();
         furnaces.clear();
+        brewing.clear();
+        brewMenu = null;
         cooldown.clear();
         firing.clear();
         openPos = null;
@@ -52,8 +63,20 @@ final class Machines {
         for (int i = 0; i < 3; i++) menu.getSlot(i).set(box.getItem(i).copy());
     }
 
+    static void open(BlockPos pos, BrewingStandMenu menu) {
+        brewPos = pos.immutable();
+        brewMenu = menu;
+        SimpleContainer box = FakeBase.container(brewPos, 5);
+        for (int i = 0; i < 5; i++) menu.getSlot(i).set(box.getItem(i).copy());
+    }
+
     static void tick(Minecraft mc, ClientLevel level, boolean building) {
         if (building) return;
+        boolean stand = brewMenu != null && mc.player.containerMenu == brewMenu && machines.contains(brewPos);
+        if (stand) {
+            SimpleContainer box = FakeBase.container(brewPos, 5);
+            for (int i = 0; i < 5; i++) box.setItem(i, brewMenu.getSlot(i).getItem().copy());
+        }
         boolean open = openMenu != null && mc.player.containerMenu == openMenu && machines.contains(openPos);
         if (open) {
             SimpleContainer box = FakeBase.container(openPos, 3);
@@ -64,7 +87,15 @@ final class Machines {
             if (s.getBlock() instanceof AbstractFurnaceBlock) furnace(mc, level, p, s);
             else if (s.getBlock() instanceof HopperBlock) hopper(level, p, s);
             else if (s.getBlock() instanceof DispenserBlock) dispenser(level, p, s);
+            else if (s.getBlock() instanceof BrewingStandBlock) brew(level, p, s);
         }
+        if (stand) {
+            SimpleContainer box = FakeBase.container(brewPos, 5);
+            for (int i = 0; i < 5; i++) brewMenu.getSlot(i).set(box.getItem(i).copy());
+            Brew b = brewing.getOrDefault(brewPos, new Brew());
+            brewMenu.setData(0, b.time);
+            brewMenu.setData(1, b.fuel);
+        } else brewMenu = null;
         if (open) {
             SimpleContainer box = FakeBase.container(openPos, 3);
             for (int i = 0; i < 3; i++) openMenu.getSlot(i).set(box.getItem(i).copy());
@@ -121,6 +152,40 @@ final class Machines {
         } else h.progress = 0;
         if (s.getValue(BlockStateProperties.LIT) != h.lit > 0)
             FakeBase.set(p, s.setValue(BlockStateProperties.LIT, h.lit > 0));
+    }
+
+    private static void brew(ClientLevel level, BlockPos p, BlockState s) {
+        Container box = FakeBase.chests.get(p);
+        if (box == null) return;
+        Brew b = brewing.computeIfAbsent(p, k -> new Brew());
+        ItemStack in = box.getItem(3), powder = box.getItem(4);
+        if (b.fuel <= 0 && powder.is(Items.BLAZE_POWDER)) {
+            b.fuel = 20;
+            powder.shrink(1);
+        }
+        var potions = level.potionBrewing();
+        boolean can = false;
+        for (int i = 0; i < 3; i++) can |= !box.getItem(i).isEmpty() && potions.hasMix(box.getItem(i), in);
+        if (b.time > 0) {
+            b.time--;
+            if (!can || !in.is(b.ingredient)) b.time = 0;
+            else if (b.time == 0) {
+                for (int i = 0; i < 3; i++)
+                    if (!box.getItem(i).isEmpty()) box.setItem(i, potions.mix(in, box.getItem(i)));
+                in.shrink(1);
+                level.playLocalSound(p.getX() + 0.5, p.getY() + 0.5, p.getZ() + 0.5,
+                        SoundEvents.BREWING_STAND_BREW, SoundSource.BLOCKS, 1, 1, false);
+            }
+        } else if (can && b.fuel > 0) {
+            b.fuel--;
+            b.time = 400;
+            b.ingredient = in.getItem();
+        }
+        BlockState next = s
+                .setValue(BlockStateProperties.HAS_BOTTLE_0, !box.getItem(0).isEmpty())
+                .setValue(BlockStateProperties.HAS_BOTTLE_1, !box.getItem(1).isEmpty())
+                .setValue(BlockStateProperties.HAS_BOTTLE_2, !box.getItem(2).isEmpty());
+        if (next != s) FakeBase.set(p, next);
     }
 
     /** Behälter an einer Position oder null. */

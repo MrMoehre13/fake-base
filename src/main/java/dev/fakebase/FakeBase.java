@@ -23,6 +23,8 @@ import net.minecraft.world.level.block.ChestBlock;
 import net.minecraft.world.level.block.AbstractFurnaceBlock;
 import net.minecraft.world.inventory.BlastFurnaceMenu;
 import net.minecraft.world.inventory.SmokerMenu;
+import net.minecraft.world.inventory.BrewingStandMenu;
+import net.minecraft.client.gui.screens.inventory.BrewingStandScreen;
 import net.minecraft.client.gui.screens.inventory.BlastFurnaceScreen;
 import net.minecraft.client.gui.screens.inventory.SmokerScreen;
 import net.minecraft.world.phys.BlockHitResult;
@@ -96,7 +98,7 @@ public class FakeBase implements ClientModInitializer {
     private static float progress;
     private static long lastMine;
     private static boolean mayFly, flying;
-    private static int foodLevel;
+    private static int foodLevel, xpLevel;
     private static float saturation;
     static final Map<BlockPos, SimpleContainer> chests = new HashMap<>();
     private static String schematic; // null = eigene gespeicherte Basis
@@ -248,7 +250,7 @@ public class FakeBase implements ClientModInitializer {
             p.containerMenu = menu;
             mc.setScreen(new ContainerScreen(menu, inv, title));
         } else if (state.is(Blocks.CRAFTING_TABLE)) {
-            CraftingMenu menu = new CraftingMenu(0, inv);
+            CraftingMenu menu = new FakeMenus.Crafting(inv);
             p.containerMenu = menu;
             mc.setScreen(new CraftingScreen(menu, inv, title));
         } else if (block instanceof AbstractFurnaceBlock) {
@@ -277,13 +279,18 @@ public class FakeBase implements ClientModInitializer {
             p.containerMenu = menu;
             mc.setScreen(new DispenserScreen(menu, inv, title));
         } else if (state.is(Blocks.ANVIL) || state.is(Blocks.CHIPPED_ANVIL) || state.is(Blocks.DAMAGED_ANVIL)) {
-            AnvilMenu menu = new AnvilMenu(0, inv);
+            AnvilMenu menu = new FakeMenus.Anvil(inv);
             p.containerMenu = menu;
             mc.setScreen(new AnvilScreen(menu, inv, title));
         } else if (state.is(Blocks.ENCHANTING_TABLE)) {
-            EnchantmentMenu menu = new EnchantmentMenu(0, inv);
+            EnchantmentMenu menu = new FakeMenus.Enchanting(inv, pos);
             p.containerMenu = menu;
             mc.setScreen(new EnchantmentScreen(menu, inv, title));
+        } else if (state.is(Blocks.BREWING_STAND)) {
+            BrewingStandMenu menu = new BrewingStandMenu(0, inv);
+            Machines.open(pos, menu);
+            p.containerMenu = menu;
+            mc.setScreen(new BrewingStandScreen(menu, inv, title));
         } else return false;
         return true;
     }
@@ -455,6 +462,8 @@ public class FakeBase implements ClientModInitializer {
             foodLevel = mc.player.getFoodData().getFoodLevel();
             saturation = mc.player.getFoodData().getSaturationLevel();
             FakeInventory.apply(mc.player);
+            xpLevel = mc.player.experienceLevel;
+            mc.player.experienceLevel = Math.max(xpLevel, 30); // Level zum Verzaubern und für den Amboss
             mc.player.getAbilities().mayfly = false;
             mc.player.getAbilities().flying = false;
             int floor = (int) Math.floor(base.spawn().y);
@@ -493,6 +502,7 @@ public class FakeBase implements ClientModInitializer {
             mc.player.getAbilities().flying = flying;
             mc.player.getFoodData().setFoodLevel(foodLevel);
             mc.player.getFoodData().setSaturation(saturation);
+            mc.player.experienceLevel = xpLevel;
             mc.player.snapTo(realPos.x, realPos.y, realPos.z, realYaw, realPitch);
             mc.player.setDeltaMovement(Vec3.ZERO);
             title("FAKE-Base Deaktiviert");
