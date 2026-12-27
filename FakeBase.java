@@ -397,6 +397,7 @@ public class FakeBase implements ClientModInitializer {
             return true;
         }
         if (Combat.use(level, p, hand)) return true;
+        if (Armor.equip(p, hand)) return true;
         if (stack.is(Items.SPLASH_POTION) || stack.is(Items.LINGERING_POTION)) {
             if (useDelay == 0) {
                 useDelay = 10;

@@ -35,7 +35,9 @@ final class Redstone {
     private static final Set<BlockPos> parts = new HashSet<>();
     private static final Set<BlockPos> touched = new HashSet<>();
     private static final Map<BlockPos, Integer> timers = new HashMap<>(); // gedrückte Knöpfe und Platten
-    private static final Map<BlockPos, Integer> due = new HashMap<>(); // geplante Schaltvorgänge
+    private static final Map<BlockPos, Integer> due = new LinkedHashMap<>(); // geplant, in fester Reihenfolge
+    private static final Map<BlockPos, Deque<Integer>> toggles = new HashMap<>(); // für durchgebrannte Fackeln
+    private static int time;
     private static final Map<BlockPos, BlockState> seen = new HashMap<>(); // was Observer zuletzt gesehen haben
     private static boolean fresh = true;
     private static Vec3 lastStep = Vec3.ZERO;
@@ -58,6 +60,7 @@ final class Redstone {
         timers.clear();
         due.clear();
         seen.clear();
+        toggles.clear();
         fresh = true;
     }
 
@@ -238,12 +241,26 @@ final class Redstone {
                 it.remove();
             }
         }
+        time++;
+        now.sort(Comparator.comparingInt(p -> priority(level, p))); // stabil: sonst gilt die Planungsreihenfolge
         for (BlockPos p : now) {
+            // Staub schaltet in Vanilla sofort: der nächste Baustein muss den neuen Stand sehen
+            if (!touched.isEmpty()) wires(level);
             BlockState s = level.getBlockState(p);
             Block b = s.getBlock();
             if (b instanceof RedstoneTorchBlock) {
                 boolean lit = torchLit(level, p, s);
-                if (s.getValue(BlockStateProperties.LIT) != lit) FakeBase.set(p, s.setValue(BlockStateProperties.LIT, lit));
+                Deque<Integer> history = toggles.computeIfAbsent(p, k -> new ArrayDeque<>());
+                while (!history.isEmpty() && time - history.peek() > 60) history.poll();
+                if (s.getValue(BlockStateProperties.LIT) != lit) {
+                    if (lit && history.size() >= 8) { // zu oft geschaltet: Fackel brennt durch
+                        click(level, p, 2f);
+                        schedule(p, 160);
+                        continue;
+                    }
+                    if (!lit) history.add(time);
+                    FakeBase.set(p, s.setValue(BlockStateProperties.LIT, lit));
+                }
             } else if (b instanceof RedstoneLampBlock) {
                 if (s.getValue(BlockStateProperties.LIT) && !level.hasNeighborSignal(p))
                     FakeBase.set(p, s.setValue(BlockStateProperties.LIT, false));
@@ -275,6 +292,18 @@ final class Redstone {
                 piston(level, player, p, s);
             }
         }
+    }
+
+    /** Wie in Vanilla: Repeater vor Dioden zuerst, dann ausschaltende, dann die übrigen. */
+    private static int priority(ClientLevel level, BlockPos p) {
+        BlockState s = level.getBlockState(p);
+        if (!(s.getBlock() instanceof DiodeBlock)) return 0;
+        Direction out = s.getValue(BlockStateProperties.HORIZONTAL_FACING).getOpposite();
+        BlockState front = level.getBlockState(p.relative(out));
+        if (front.getBlock() instanceof DiodeBlock && front.getValue(BlockStateProperties.HORIZONTAL_FACING) != out)
+            return -3;
+        if (s.getBlock() instanceof RepeaterBlock) return s.getValue(BlockStateProperties.POWERED) ? -2 : -1;
+        return 0;
     }
 
     private static boolean torchLit(ClientLevel level, BlockPos p, BlockState s) {

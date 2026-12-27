@@ -42,6 +42,7 @@ public final class Survival {
         eating = null;
         dead = false;
         Effects.start(p);
+        Armor.start(p);
         reset(p);
     }
 
@@ -49,6 +50,7 @@ public final class Survival {
         p.stopUsingItem();
         eating = null;
         Effects.stop(p);
+        Armor.stop(p);
         p.setHealth(realHealth);
         p.getFoodData().setFoodLevel(realFood);
         p.getFoodData().setSaturation(realSaturation);
@@ -218,6 +220,7 @@ public final class Survival {
         lunge(mc, level, p);
         Combat.tick(mc, level, p);
         Effects.tick(level, p);
+        Armor.tick(p);
         if (p.isCreative()) return;
         movement(level, p);
         environment(level, p);
@@ -300,7 +303,7 @@ public final class Survival {
             float used = Math.min(food.getSaturationLevel(), 6);
             health = Math.min(max, health + used / 6);
             exhaust(used);
-        } else if (health < max && food.getFoodLevel() >= 18 && clock % 80 == 0) {
+        } else if (health < max && food.getFoodLevel() >= 20 && clock % 80 == 0) {
             health = Math.min(max, health + 1);
             exhaust(6);
         } else if (food.getFoodLevel() == 0 && clock % 80 == 0 && health > 1) hurt(level, p, 1);
