@@ -9,6 +9,9 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.component.Fireworks;
 import net.minecraft.core.Direction;
 import net.minecraft.core.particles.ParticleTypes;
+import net.minecraft.core.particles.ColorParticleOption;
+import net.minecraft.world.item.Items;
+import net.minecraft.world.item.alchemy.PotionContents;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntitySpawnReason;
 import net.minecraft.world.entity.EntityType;
@@ -26,7 +29,73 @@ final class Projectiles {
         Entity entity;
         Vec3 pos, velocity;
         boolean pearl;
+        ItemStack potion; // null bei Perle und Windkugel
         int age;
+    }
+
+    private static final class Cloud {
+        Vec3 pos;
+        ItemStack potion;
+        int left = 600, wait = 10;
+    }
+
+    private static final List<Cloud> clouds = new ArrayList<>();
+
+    static void potion(ClientLevel level, LocalPlayer p, ItemStack stack) {
+        var entity = (stack.is(Items.LINGERING_POTION) ? EntityType.LINGERING_POTION : EntityType.SPLASH_POTION)
+                .create(level, EntitySpawnReason.COMMAND);
+        if (entity == null) return;
+        entity.setItem(stack.copyWithCount(1));
+        Shot shot = new Shot();
+        shot.entity = entity;
+        shot.potion = stack.copyWithCount(1);
+        shot.velocity = Vec3.directionFromRotation(p.getXRot() - 20, p.getYRot()).scale(0.6);
+        shot.pos = p.getEyePosition().add(0, -0.1, 0);
+        entity.setId(FakeBase.fakeId());
+        entity.setNoGravity(true);
+        entity.snapTo(shot.pos.x, shot.pos.y, shot.pos.z, p.getYRot(), p.getXRot());
+        level.addEntity(entity);
+        shots.add(shot);
+        Sounds.play(level, shot.pos, "entity.splash_potion.throw", 0.6f, 1);
+    }
+
+    private static int color(ItemStack stack) {
+        PotionContents contents = stack.get(DataComponents.POTION_CONTENTS);
+        return contents == null ? 0x385DC6 : contents.getColor();
+    }
+
+    private static void splash(ClientLevel level, LocalPlayer p, ItemStack stack, Vec3 at) {
+        level.levelEvent(2002, BlockPos.containing(at), color(stack)); // Splitter, Farbe und Klirren
+        if (stack.is(Items.LINGERING_POTION)) {
+            Cloud cloud = new Cloud();
+            cloud.pos = at;
+            cloud.potion = stack;
+            clouds.add(cloud);
+            return;
+        }
+        double distance = p.position().distanceTo(at);
+        if (distance < 4) Effects.potion(level, p, stack, (float) (1 - distance / 4));
+    }
+
+    private static void clouds(ClientLevel level, LocalPlayer p) {
+        var it = clouds.iterator();
+        while (it.hasNext()) {
+            Cloud c = it.next();
+            double radius = 3.0 * c.left / 600;
+            var particle = ColorParticleOption.create(ParticleTypes.ENTITY_EFFECT, 0xFF000000 | color(c.potion));
+            for (int i = 0; i < 6; i++) {
+                double angle = level.getRandom().nextDouble() * Math.PI * 2;
+                double out = Math.sqrt(level.getRandom().nextDouble()) * radius;
+                level.addParticle(particle, c.pos.x + Math.cos(angle) * out, c.pos.y + 0.1,
+                        c.pos.z + Math.sin(angle) * out, 0, 0, 0);
+            }
+            if (c.wait > 0) c.wait--;
+            else if (p.position().distanceTo(c.pos) <= radius) {
+                Effects.potion(level, p, c.potion, 0.25f);
+                c.wait = 20;
+            }
+            if (--c.left <= 0) it.remove();
+        }
     }
 
     private static final List<Shot> shots = new ArrayList<>();
@@ -90,6 +159,7 @@ final class Projectiles {
 
     static void tick(ClientLevel level, LocalPlayer p) {
         rockets(level, p);
+        clouds(level, p);
         var it = shots.iterator();
         while (it.hasNext()) {
             Shot shot = it.next();
@@ -100,6 +170,7 @@ final class Projectiles {
             if (!landed && ++shot.age < 100 && FakeBase.near(next)) {
                 shot.pos = next;
                 if (shot.pearl) shot.velocity = shot.velocity.scale(0.99).add(0, -0.03, 0);
+                else if (shot.potion != null) shot.velocity = shot.velocity.scale(0.99).add(0, -0.05, 0);
                 shot.entity.setDeltaMovement(Vec3.ZERO);
                 shot.entity.setPos(next.x, next.y, next.z);
                 continue;
@@ -107,7 +178,8 @@ final class Projectiles {
             level.removeEntity(shot.entity.getId(), Entity.RemovalReason.DISCARDED);
             it.remove();
             if (!landed) continue;
-            if (shot.pearl) land(level, p, hit);
+            if (shot.potion != null) splash(level, p, shot.potion, hit.getLocation());
+            else if (shot.pearl) land(level, p, hit);
             else burst(level, p, hit.getLocation());
         }
     }
@@ -144,5 +216,6 @@ final class Projectiles {
         if (level != null)
             rockets.forEach(r -> level.removeEntity(r.entity.getId(), Entity.RemovalReason.DISCARDED));
         rockets.clear();
+        clouds.clear();
     }
 }

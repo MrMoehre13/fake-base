@@ -41,12 +41,14 @@ public final class Survival {
         invulnerable = regenTicks = eatTicks = lungeWait = 0;
         eating = null;
         dead = false;
+        Effects.start(p);
         reset(p);
     }
 
     static void stop(LocalPlayer p) {
         p.stopUsingItem();
         eating = null;
+        Effects.stop(p);
         p.setHealth(realHealth);
         p.getFoodData().setFoodLevel(realFood);
         p.getFoodData().setSaturation(realSaturation);
@@ -75,6 +77,14 @@ public final class Survival {
         return true;
     }
 
+    static float health() {
+        return health;
+    }
+
+    static void heal(LocalPlayer p, float amount) {
+        health = Math.min(p.getMaxHealth(), health + amount);
+    }
+
     static boolean isDead() {
         return dead;
     }
@@ -92,6 +102,7 @@ public final class Survival {
     static void hurt(ClientLevel level, LocalPlayer p, float amount) {
         if (p.isCreative() || dead || amount <= 0 || invulnerable > 0) return;
         invulnerable = 10;
+        amount *= Math.max(0, 1 - 0.2f * Effects.level(p, "resistance"));
         float soaked = Math.min(p.getAbsorptionAmount(), amount);
         p.setAbsorptionAmount(p.getAbsorptionAmount() - soaked);
         health -= amount - soaked;
@@ -127,7 +138,9 @@ public final class Survival {
     static void eat(LocalPlayer p, InteractionHand hand) {
         ItemStack stack = p.getItemInHand(hand);
         FoodProperties food = stack.get(DataComponents.FOOD);
-        if (eating != null || food == null || !(p.getFoodData().needsFood() || food.canAlwaysEat())) return;
+        boolean drink = stack.is(Items.POTION) || stack.is(Items.MILK_BUCKET);
+        if (eating != null || food == null && !drink) return;
+        if (food != null && !(p.getFoodData().needsFood() || food.canAlwaysEat())) return;
         eating = hand;
         eatingStack = stack;
         eatTicks = 0;
@@ -152,8 +165,20 @@ public final class Survival {
             p.setAbsorptionAmount(16);
             regenTicks = 400;
         }
-        Sounds.play(level, p.position(), "entity.player.burp", 0.5f, 1);
-        if (!p.isCreative()) stack.shrink(1);
+        if (stack.is(Items.POTION) || stack.is(Items.MILK_BUCKET)) {
+            boolean milk = stack.is(Items.MILK_BUCKET);
+            if (milk) Effects.clear(p);
+            else Effects.potion(level, p, stack, 1);
+            if (!p.isCreative()) { // leere Flasche oder Eimer bleibt
+                ItemStack rest = new ItemStack(milk ? Items.BUCKET : Items.GLASS_BOTTLE);
+                stack.shrink(1);
+                if (stack.isEmpty()) p.setItemInHand(eating, rest);
+                else p.getInventory().add(rest);
+            }
+        } else {
+            Sounds.play(level, p.position(), "entity.player.burp", 0.5f, 1);
+            if (!p.isCreative()) stack.shrink(1);
+        }
         p.stopUsingItem();
         eating = null;
     }
@@ -191,6 +216,8 @@ public final class Survival {
         if (invulnerable > 0) invulnerable--;
         eating(mc, level, p);
         lunge(mc, level, p);
+        Combat.tick(mc, level, p);
+        Effects.tick(level, p);
         if (p.isCreative()) return;
         movement(level, p);
         environment(level, p);
@@ -208,7 +235,7 @@ public final class Survival {
                 || p.isFallFlying() && p.getDeltaMovement().y > -0.5;
         var in = level.getBlockState(p.blockPosition());
         boolean caught = in.is(Blocks.COBWEB) || in.is(Blocks.POWDER_SNOW) || in.is(Blocks.SWEET_BERRY_BUSH);
-        soft |= caught;
+        soft |= caught || Effects.level(p, "slow_falling") > 0 || Effects.level(p, "levitation") > 0;
         windAge++;
         if (soft) {
             fall = 0;
@@ -222,6 +249,7 @@ public final class Survival {
                 float damage = (float) Math.ceil(height - 3);
                 if (under.is(Blocks.HAY_BLOCK) || under.is(Blocks.HONEY_BLOCK)) damage *= 0.2f;
                 Sounds.play(level, p.position(), "entity.player.big_fall", 1, 1);
+                damage -= Effects.level(p, "jump_boost");
                 hurt(level, p, damage * (1 - 0.12f * enchantment(p, EquipmentSlot.FEET, "feather_falling")));
             }
             fall = 0;
@@ -237,7 +265,7 @@ public final class Survival {
     }
 
     private static void environment(ClientLevel level, LocalPlayer p) {
-        if (p.isEyeInFluid(FluidTags.WATER)) {
+        if (p.isEyeInFluid(FluidTags.WATER) && Effects.level(p, "water_breathing") == 0) {
             if (--air <= -20) {
                 air = 0;
                 hurt(level, p, 2);
@@ -245,11 +273,12 @@ public final class Survival {
         } else air = Math.min(p.getMaxAirSupply(), air + 4);
         p.setAirSupply(air);
         if (p.isInWall() && clock % 10 == 0) hurt(level, p, 1);
-        if (p.isInLava() && clock % 10 == 0) hurt(level, p, 4);
+        boolean fireproof = Effects.level(p, "fire_resistance") > 0;
+        if (!fireproof && p.isInLava() && clock % 10 == 0) hurt(level, p, 4);
         if (clock % 10 != 0) return;
         var in = level.getBlockState(p.blockPosition());
-        if (in.is(Blocks.FIRE) || in.is(Blocks.SOUL_FIRE)) hurt(level, p, 1);
-        if (p.onGround() && !p.isCrouching() && level.getBlockState(p.blockPosition().below()).is(Blocks.MAGMA_BLOCK))
+        if (!fireproof && (in.is(Blocks.FIRE) || in.is(Blocks.SOUL_FIRE))) hurt(level, p, 1);
+        if (!fireproof && p.onGround() && !p.isCrouching() && level.getBlockState(p.blockPosition().below()).is(Blocks.MAGMA_BLOCK))
             hurt(level, p, 1);
         for (BlockPos pos : BlockPos.betweenClosed(p.getBoundingBox().inflate(0.01)))
             if (level.getBlockState(pos).is(Blocks.CACTUS)) {
@@ -285,6 +314,7 @@ public final class Survival {
                 ClipContext.Fluid.ANY, p));
         double e = (1 - distance) * (hit.getType() == HitResult.Type.MISS ? 1 : 0.3);
         float damage = (float) ((e * e + e) / 2 * 7 * power + 1);
-        hurt(level, p, damage * (1 - Math.min(20, p.getArmorValue()) / 25f));
+        if (!Combat.block(level, p, center, damage))
+            hurt(level, p, damage * (1 - Math.min(20, p.getArmorValue()) / 25f));
     }
 }

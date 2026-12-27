@@ -234,11 +234,12 @@ public class FakeBase implements ClientModInitializer {
                     if (!p.isCreative()) stack.shrink(1);
                     p.swing(hand);
                 }
-            }
+            } else if (hand == InteractionHand.MAIN_HAND) useItem((LocalPlayer) p, InteractionHand.OFF_HAND);
             return InteractionResult.FAIL;
         });
         UseItemCallback.EVENT.register((p, w, h) -> {
-            if (active && w.isClientSide()) useItem((LocalPlayer) p, h);
+            if (active && w.isClientSide() && !useItem((LocalPlayer) p, h) && h == InteractionHand.MAIN_HAND)
+                useItem((LocalPlayer) p, InteractionHand.OFF_HAND);
             return block(w.isClientSide());
         });
         AttackEntityCallback.EVENT.register((p, w, h, e, hit) -> {
@@ -371,7 +372,7 @@ public class FakeBase implements ClientModInitializer {
     private static boolean useItem(LocalPlayer p, InteractionHand hand) {
         ItemStack stack = p.getItemInHand(hand);
         FoodProperties food = stack.get(DataComponents.FOOD);
-        if (food != null) {
+        if (food != null || stack.is(Items.POTION) || stack.is(Items.MILK_BUCKET)) {
             Survival.eat(p, hand);
             return true;
         }
@@ -390,6 +391,16 @@ public class FakeBase implements ClientModInitializer {
                 useDelay = 10;
                 Vec3 side = Vec3.atLowerCornerOf(hit.getDirection().getUnitVec3i()).scale(0.15);
                 Projectiles.firework(level, p, stack, hit.getLocation().add(side));
+                p.swing(hand);
+                if (!p.isCreative()) stack.shrink(1);
+            }
+            return true;
+        }
+        if (Combat.use(level, p, hand)) return true;
+        if (stack.is(Items.SPLASH_POTION) || stack.is(Items.LINGERING_POTION)) {
+            if (useDelay == 0) {
+                useDelay = 10;
+                Projectiles.potion(level, p, stack);
                 p.swing(hand);
                 if (!p.isCreative()) stack.shrink(1);
             }
@@ -429,6 +440,18 @@ public class FakeBase implements ClientModInitializer {
             }
         }
         return true;
+    }
+
+    /** Ein Pfeil zwischen from und to lässt einen eigenen Kristall explodieren. */
+    static boolean shootCrystal(ClientLevel world, LocalPlayer p, Vec3 from, Vec3 to) {
+        for (var crystal : crystals) {
+            if (crystal.getBoundingBox().clip(from, to).isEmpty()) continue;
+            crystals.remove(crystal);
+            world.removeEntity(crystal.getId(), Entity.RemovalReason.DISCARDED);
+            Explosions.explode(world, p, crystal.position(), 6);
+            return true;
+        }
+        return false;
     }
 
     static int fakeId() {
@@ -584,6 +607,7 @@ public class FakeBase implements ClientModInitializer {
             mc.player.stopFallFlying(); // sonst gleitet man nach dem Ausschalten weiter
             FakeInventory.restore(mc.player);
             Projectiles.clear(level);
+            Combat.clear(level);
             if (realMode != null) mc.gameMode.setLocalMode(realMode);
             Survival.stop(mc.player);
             mc.player.getAbilities().mayfly = mayFly;
@@ -612,6 +636,7 @@ public class FakeBase implements ClientModInitializer {
         Drops.clear(null);
         Machines.clear();
         Projectiles.clear(null);
+        Combat.clear(null);
         realMode = null;
         mining = null;
         level = null;
