@@ -20,6 +20,12 @@ import java.util.List;
 final class Crafting {
     private static final Path FILE = FabricLoader.getInstance().getConfigDir().resolve("fake_base_recipes.nbt");
     private static List<CraftingRecipe> recipes;
+    private static final List<AbstractCookingRecipe> cooking = new ArrayList<>();
+
+    static List<AbstractCookingRecipe> cooking(Minecraft mc) {
+        if (recipes == null) load(mc);
+        return cooking;
+    }
 
     static void export(Minecraft mc) throws IOException {
         var server = mc.getSingleplayerServer();
@@ -28,7 +34,7 @@ final class Crafting {
             RegistryOps<Tag> ops = server.registryAccess().createSerializationContext(NbtOps.INSTANCE);
             ListTag list = new ListTag();
             for (RecipeHolder<?> holder : server.getRecipeManager().getRecipes()) {
-                if (holder.value() instanceof CraftingRecipe)
+                if (holder.value() instanceof CraftingRecipe || holder.value() instanceof AbstractCookingRecipe)
                     Recipe.CODEC.encodeStart(ops, holder.value()).result().ifPresent(list::add);
             }
             CompoundTag tag = new CompoundTag();
@@ -41,12 +47,14 @@ final class Crafting {
 
     private static void load(Minecraft mc) {
         recipes = new ArrayList<>();
+        cooking.clear();
         if (!Files.exists(FILE)) return;
         try {
             RegistryOps<Tag> ops = mc.player.registryAccess().createSerializationContext(NbtOps.INSTANCE);
             for (Tag tag : NbtIo.readCompressed(FILE, NbtAccounter.unlimitedHeap()).getListOrEmpty("recipes")) {
                 Recipe.CODEC.parse(ops, tag).result().ifPresent(r -> {
                     if (r instanceof CraftingRecipe c) recipes.add(c);
+                    else if (r instanceof AbstractCookingRecipe c) cooking.add(c);
                 });
             }
         } catch (IOException ignored) {

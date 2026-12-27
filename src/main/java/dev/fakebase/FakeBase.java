@@ -20,6 +20,11 @@ import net.minecraft.world.inventory.ChestMenu;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.block.ChestBlock;
+import net.minecraft.world.level.block.AbstractFurnaceBlock;
+import net.minecraft.world.inventory.BlastFurnaceMenu;
+import net.minecraft.world.inventory.SmokerMenu;
+import net.minecraft.client.gui.screens.inventory.BlastFurnaceScreen;
+import net.minecraft.client.gui.screens.inventory.SmokerScreen;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.HitResult;
 import net.minecraft.client.gui.screens.inventory.CraftingScreen;
@@ -93,7 +98,7 @@ public class FakeBase implements ClientModInitializer {
     private static boolean mayFly, flying;
     private static int foodLevel;
     private static float saturation;
-    private static final Map<BlockPos, SimpleContainer> chests = new HashMap<>();
+    static final Map<BlockPos, SimpleContainer> chests = new HashMap<>();
     private static String schematic; // null = eigene gespeicherte Basis
 
     @Override
@@ -130,6 +135,10 @@ public class FakeBase implements ClientModInitializer {
                 breakDelay = 5;
                 BlockState old = level.getBlockState(pos);
                 level.addDestroyBlockEffect(pos, old);
+                SimpleContainer box = chests.remove(pos);
+                if (box != null)
+                    for (int i = 0; i < box.getContainerSize(); i++) Drops.spawn(level, pos, box.getItem(i));
+                if (!p.isCreative() && p.hasCorrectToolForDrops(old)) Drops.spawn(level, pos, Drops.loot(old));
                 set(pos, Blocks.AIR.defaultBlockState());
                 // zweite Hälfte von Türen und hohen Pflanzen mit entfernen
                 for (BlockPos other : new BlockPos[]{pos.above(), pos.below()}) {
@@ -144,11 +153,20 @@ public class FakeBase implements ClientModInitializer {
             BlockPos clicked = hit.getBlockPos();
             BlockState state = level.getBlockState(clicked);
             ItemStack stack = p.getItemInHand(hand);
-            Property<?> toggle = state.hasProperty(BlockStateProperties.OPEN) ? BlockStateProperties.OPEN
+            boolean fixedShut = state.getBlock() instanceof BarrelBlock || state.is(Blocks.IRON_DOOR) || state.is(Blocks.IRON_TRAPDOOR);
+            Property<?> toggle = state.hasProperty(BlockStateProperties.OPEN) && !fixedShut ? BlockStateProperties.OPEN
                     : state.getBlock() instanceof LeverBlock ? BlockStateProperties.POWERED : null;
-            if (!p.isShiftKeyDown() && toggle != null && inside(clicked)) {
+            if (inside(clicked) && state.is(Blocks.TNT)
+                    && (stack.is(Items.FLINT_AND_STEEL) || stack.is(Items.FIRE_CHARGE))) {
+                Explosions.prime(level, clicked.immutable(), 80);
+                if (!p.isCreative() && stack.is(Items.FIRE_CHARGE)) stack.shrink(1);
+                p.swing(hand);
+            } else if (!p.isShiftKeyDown() && inside(clicked) && Redstone.use(level, clicked, state)) {
+                p.swing(hand);
+            } else if (!p.isShiftKeyDown() && toggle != null && inside(clicked)) {
                 BlockState next = state.cycle(toggle);
                 set(clicked, next);
+                if (state.getBlock() instanceof LeverBlock) Redstone.click(level, clicked, 0.6f);
                 if (next.hasProperty(BlockStateProperties.DOUBLE_BLOCK_HALF)) {
                     BlockPos other = next.getValue(BlockStateProperties.DOUBLE_BLOCK_HALF) == DoubleBlockHalf.LOWER
                             ? clicked.above() : clicked.below();
@@ -172,12 +190,20 @@ public class FakeBase implements ClientModInitializer {
                 BlockPlaceContext ctx = new BlockPlaceContext(p, hand, stack, hit);
                 BlockPos at = ctx.getClickedPos();
                 BlockState placed = item.getBlock().getStateForPlacement(ctx);
-                if (placed != null && ctx.canPlace() && inside(at)
+                Direction face = hit.getDirection();
+                Block wall = stack.is(Items.TORCH) ? Blocks.WALL_TORCH
+                        : stack.is(Items.SOUL_TORCH) ? Blocks.SOUL_WALL_TORCH
+                        : stack.is(Items.REDSTONE_TORCH) ? Blocks.REDSTONE_WALL_TORCH : null;
+                if (wall != null && face.getAxis().isHorizontal())
+                    placed = wall.defaultBlockState().setValue(BlockStateProperties.HORIZONTAL_FACING, face);
+                if (placed != null && ctx.canPlace() && inside(at) && placed.canSurvive(level, at)
                         && level.isUnobstructed(placed, at, CollisionContext.empty())) {
                     set(at, Block.updateFromNeighbourShapes(placed, level, at));
                     for (Direction d : Direction.values())
                         originals.putIfAbsent(at.relative(d), level.getBlockState(at.relative(d)));
                     item.getBlock().setPlacedBy(level, at, placed, p, stack);
+                    for (Direction d : Direction.values())
+                        Redstone.track(at.relative(d), level.getBlockState(at.relative(d)));
                     if (!p.isCreative()) stack.shrink(1);
                     p.swing(hand);
                 }
@@ -189,7 +215,10 @@ public class FakeBase implements ClientModInitializer {
             return block(w.isClientSide());
         });
         AttackEntityCallback.EVENT.register((p, w, h, e, hit) -> {
-            if (active && w.isClientSide() && crystals.remove(e)) explode(e);
+            if (active && w.isClientSide() && crystals.remove(e)) {
+                level.removeEntity(e.getId(), Entity.RemovalReason.DISCARDED);
+                Explosions.explode(level, (LocalPlayer) p, e.position(), 6);
+            }
             return block(w.isClientSide());
         });
         UseEntityCallback.EVENT.register((p, w, h, e, hit) -> block(w.isClientSide()));
@@ -222,12 +251,23 @@ public class FakeBase implements ClientModInitializer {
             CraftingMenu menu = new CraftingMenu(0, inv);
             p.containerMenu = menu;
             mc.setScreen(new CraftingScreen(menu, inv, title));
-        } else if (state.is(Blocks.FURNACE)) {
-            SimpleContainer box = container(pos, 3);
-            FurnaceMenu menu = new FurnaceMenu(0, inv);
-            for (int i = 0; i < 3; i++) menu.getSlot(i).set(box.getItem(i).copy());
-            p.containerMenu = menu;
-            mc.setScreen(new FurnaceScreen(menu, inv, title));
+        } else if (block instanceof AbstractFurnaceBlock) {
+            if (state.is(Blocks.BLAST_FURNACE)) {
+                BlastFurnaceMenu menu = new BlastFurnaceMenu(0, inv);
+                Machines.open(pos, menu);
+                p.containerMenu = menu;
+                mc.setScreen(new BlastFurnaceScreen(menu, inv, title));
+            } else if (state.is(Blocks.SMOKER)) {
+                SmokerMenu menu = new SmokerMenu(0, inv);
+                Machines.open(pos, menu);
+                p.containerMenu = menu;
+                mc.setScreen(new SmokerScreen(menu, inv, title));
+            } else {
+                FurnaceMenu menu = new FurnaceMenu(0, inv);
+                Machines.open(pos, menu);
+                p.containerMenu = menu;
+                mc.setScreen(new FurnaceScreen(menu, inv, title));
+            }
         } else if (state.is(Blocks.HOPPER)) {
             HopperMenu menu = new HopperMenu(0, inv, container(pos, 5));
             p.containerMenu = menu;
@@ -248,7 +288,7 @@ public class FakeBase implements ClientModInitializer {
         return true;
     }
 
-    private static SimpleContainer container(BlockPos pos, int size) {
+    static SimpleContainer container(BlockPos pos, int size) {
         return chests.computeIfAbsent(pos.immutable(), k -> new SimpleContainer(size));
     }
 
@@ -257,23 +297,6 @@ public class FakeBase implements ClientModInitializer {
         mc.gui.setTimes(8, 40, 12);
         mc.gui.setSubtitle(Component.literal("MADE BY WW CLAUDE WW").withStyle(ChatFormatting.GRAY));
         mc.gui.setTitle(Component.literal(text).withStyle(ChatFormatting.AQUA, ChatFormatting.BOLD));
-    }
-
-    private static void explode(Entity crystal) {
-        level.removeEntity(crystal.getId(), Entity.RemovalReason.DISCARDED);
-        BlockPos center = crystal.blockPosition();
-        level.addParticle(ParticleTypes.EXPLOSION_EMITTER, crystal.getX(), crystal.getY(), crystal.getZ(), 0, 0, 0);
-        level.playLocalSound(crystal.getX(), crystal.getY(), crystal.getZ(), SoundEvents.GENERIC_EXPLODE.value(),
-                SoundSource.BLOCKS, 4, 1, false);
-        for (BlockPos pos : BlockPos.betweenClosed(center.offset(-4, -4, -4), center.offset(4, 4, 4))) {
-            BlockState state = level.getBlockState(pos);
-            if (inside(pos) && !state.isAir() && state.getBlock().getExplosionResistance() < 9
-                    && pos.distSqr(center) <= 8 + level.getRandom().nextInt(9))
-                set(pos.immutable(), Blocks.AIR.defaultBlockState());
-        }
-        Player p = Minecraft.getInstance().player;
-        Vec3 away = p.position().subtract(crystal.position());
-        if (away.length() < 8) p.setDeltaMovement(away.normalize().scale((8 - away.length()) / 6).add(0, 0.3, 0));
     }
 
     private static void stopMining() {
@@ -317,7 +340,9 @@ public class FakeBase implements ClientModInitializer {
             }
         } else if (fluid != null) {
             if (inside(next) && level.getBlockState(next).canBeReplaced()) {
-                set(next, fluid.defaultBlockState());
+                BlockState there = level.getBlockState(next);
+                set(next, fluid == Blocks.WATER && there.is(Blocks.LAVA) && there.getFluidState().isSource()
+                        ? Blocks.OBSIDIAN.defaultBlockState() : fluid.defaultBlockState());
                 if (!p.isCreative()) p.setItemInHand(hand, new ItemStack(Items.BUCKET));
             }
         } else if (inside(at)) {
@@ -331,13 +356,20 @@ public class FakeBase implements ClientModInitializer {
         return true;
     }
 
-    private static boolean inside(BlockPos p) {
+    static int fakeId() {
+        return nextId--;
+    }
+
+    static boolean inside(BlockPos p) {
         return bounds.contains(p.getX() + 0.5, p.getY() + 0.5, p.getZ() + 0.5);
     }
 
-    private static void set(BlockPos pos, BlockState state) {
+    static void set(BlockPos pos, BlockState state) {
         originals.putIfAbsent(pos.immutable(), level.getBlockState(pos));
         level.setBlock(pos, state, 18);
+        Redstone.track(pos, state);
+        Physics.changed(pos);
+        Machines.track(pos, state);
     }
 
     private static void tick(Minecraft mc) {
@@ -367,6 +399,11 @@ public class FakeBase implements ClientModInitializer {
                         e.getKey().getZ() + 0.5, 0, 0.05, 0);
         }
         if (mc.player == null || mc.level != level) { reset(); return; }
+        Redstone.tick(level, mc.player, !pending.isEmpty());
+        Physics.tick(level, !pending.isEmpty());
+        Explosions.tick(level, mc.player);
+        Machines.tick(mc, level, !pending.isEmpty());
+        Drops.tick(level, mc.player);
         if (mc.player.getHealth() < health) disable(mc, "Schaden");
         else if (!bounds.contains(mc.player.position())) disable(mc, "Bereich verlassen");
         else health = mc.player.getHealth();
@@ -449,6 +486,8 @@ public class FakeBase implements ClientModInitializer {
             stopMining();
             pending.clear();
             crystals.forEach(c -> level.removeEntity(c.getId(), Entity.RemovalReason.DISCARDED));
+            Explosions.clear(level);
+            Drops.clear(level);
             FakeInventory.restore(mc.player);
             mc.player.getAbilities().mayfly = mayFly;
             mc.player.getAbilities().flying = flying;
@@ -468,6 +507,11 @@ public class FakeBase implements ClientModInitializer {
         pending.clear();
         crystals.clear();
         chests.clear();
+        Redstone.clear();
+        Physics.clear();
+        Explosions.clear(null);
+        Drops.clear(null);
+        Machines.clear();
         mining = null;
         level = null;
     }
