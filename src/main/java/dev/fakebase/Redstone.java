@@ -14,6 +14,7 @@ import net.minecraft.world.inventory.AbstractContainerMenu;
 import net.minecraft.world.level.block.entity.ComparatorBlockEntity;
 import net.minecraft.world.level.block.piston.PistonBaseBlock;
 import net.minecraft.world.level.block.piston.PistonHeadBlock;
+import net.minecraft.world.level.block.piston.PistonStructureResolver;
 import net.minecraft.world.level.block.state.properties.ChestType;
 import net.minecraft.world.level.block.state.properties.ComparatorMode;
 import net.minecraft.world.level.block.state.properties.PistonType;
@@ -26,7 +27,7 @@ import net.minecraft.world.level.block.state.properties.DoubleBlockHalf;
 
 import java.util.*;
 
-/** Lokale Redstone-Simulation. Ohne Schleim-/Honigblöcke und ohne Kolben-Animation. */
+/** Lokale Redstone-Simulation. Kolben bewegen auch Schleim- und Honigstrukturen. */
 final class Redstone {
     private static final Set<BlockPos> parts = new HashSet<>();
     private static final Set<BlockPos> touched = new HashSet<>();
@@ -247,56 +248,57 @@ final class Redstone {
         Direction facing = s.getValue(BlockStateProperties.FACING);
         boolean on = pistonPowered(level, pos, facing);
         if (on == s.getValue(BlockStateProperties.EXTENDED)) return;
+        Anim.flush(level); // laufende Bewegungen zuerst abschließen
         boolean sticky = s.is(Blocks.STICKY_PISTON);
         BlockPos front = pos.relative(facing);
         BlockState air = Blocks.AIR.defaultBlockState();
         if (on) {
-            List<BlockPos> line = new ArrayList<>();
-            BlockPos p = front;
-            while (true) {
-                if (!FakeBase.inside(p)) return;
-                BlockState t = level.getBlockState(p);
-                if (t.isAir()) break;
-                if (!PistonBaseBlock.isPushable(t, level, p, facing, true, facing)) return;
-                if (t.getPistonPushReaction() == PushReaction.DESTROY) break;
-                line.add(p);
-                if (line.size() > 12) return;
-                p = p.relative(facing);
-            }
-            for (int i = line.size() - 1; i >= 0; i--)
-                move(level, player, line.get(i), line.get(i).relative(facing), facing);
-            FakeBase.set(front, Blocks.PISTON_HEAD.defaultBlockState()
+            if (!push(level, pos, facing, true)) return;
+            Anim.slide(level, front, Blocks.PISTON_HEAD.defaultBlockState()
                     .setValue(BlockStateProperties.FACING, facing)
-                    .setValue(BlockStateProperties.PISTON_TYPE, sticky ? PistonType.STICKY : PistonType.DEFAULT));
-            shove(player, front, facing);
+                    .setValue(BlockStateProperties.PISTON_TYPE, sticky ? PistonType.STICKY : PistonType.DEFAULT),
+                    facing, true, true);
             FakeBase.set(pos, s.setValue(BlockStateProperties.EXTENDED, true));
         } else {
             FakeBase.set(pos, s.setValue(BlockStateProperties.EXTENDED, false));
             if (level.getBlockState(front).is(Blocks.PISTON_HEAD)) FakeBase.set(front, air);
             BlockPos far = front.relative(facing);
             BlockState t = level.getBlockState(far);
-            if (sticky && FakeBase.inside(far) && !t.isAir() && level.getBlockState(front).isAir()
-                    && PistonBaseBlock.isPushable(t, level, far, facing.getOpposite(), false, facing))
-                move(level, player, far, front, facing.getOpposite());
+            if (sticky && !t.isAir() && PistonBaseBlock.isPushable(t, level, far, facing.getOpposite(), false, facing)
+                    && (t.getPistonPushReaction() == PushReaction.NORMAL || t.getBlock() instanceof PistonBaseBlock))
+                push(level, pos, facing, false);
         }
         level.playLocalSound(pos.getX() + 0.5, pos.getY() + 0.5, pos.getZ() + 0.5,
                 on ? SoundEvents.PISTON_EXTEND : SoundEvents.PISTON_CONTRACT, SoundSource.BLOCKS, 0.5f, 0.7f, false);
     }
 
-    private static void move(ClientLevel level, LocalPlayer player, BlockPos from, BlockPos to, Direction dir) {
-        BlockState s = level.getBlockState(from);
-        FakeBase.set(from, Blocks.AIR.defaultBlockState());
-        FakeBase.set(to, s);
-        shove(player, to, dir);
-        if (s.getBlock() instanceof ObserverBlock) { // bewegte Observer geben einen Impuls
-            seen.remove(to);
-            schedule(to, 2);
+    /**
+     * Schiebt oder zieht die ganze Struktur. Die Vanilla-Berechnung kennt Schleim- und Honigblöcke
+     * und das Limit von 12 Blöcken. false = blockiert, dann passiert nichts.
+     */
+    private static boolean push(ClientLevel level, BlockPos pos, Direction facing, boolean extending) {
+        PistonStructureResolver resolver = new PistonStructureResolver(level, pos, facing, extending);
+        if (!resolver.resolve()) return false;
+        Direction dir = resolver.getPushDirection();
+        List<BlockPos> from = resolver.getToPush();
+        for (BlockPos p : from)
+            if (!FakeBase.inside(p) || !FakeBase.inside(p.relative(dir))) return false;
+        BlockState air = Blocks.AIR.defaultBlockState();
+        for (BlockPos p : resolver.getToDestroy())
+            if (FakeBase.inside(p)) FakeBase.set(p, air);
+        // erst alle Zustände merken und wegnehmen, damit sich Äste nicht gegenseitig überschreiben
+        List<BlockState> states = new ArrayList<>();
+        for (BlockPos p : from) states.add(level.getBlockState(p));
+        for (BlockPos p : from) FakeBase.set(p, air);
+        for (int i = 0; i < from.size(); i++) {
+            BlockPos to = from.get(i).relative(dir);
+            Anim.slide(level, to, states.get(i), facing, extending, false);
+            if (states.get(i).getBlock() instanceof ObserverBlock) { // bewegte Observer geben einen Impuls
+                seen.remove(to);
+                schedule(to, 5);
+            }
         }
-    }
-
-    private static void shove(LocalPlayer player, BlockPos pos, Direction dir) {
-        if (new AABB(pos).intersects(player.getBoundingBox()))
-            player.setPos(player.getX() + dir.getStepX(), player.getY() + dir.getStepY(), player.getZ() + dir.getStepZ());
+        return true;
     }
 
     private static void stepOnPlate(ClientLevel level, LocalPlayer player) {
@@ -349,7 +351,7 @@ final class Redstone {
             }
             if (s.getBlock() instanceof PistonBaseBlock && s.getValue(BlockStateProperties.EXTENDED)) {
                 BlockState head = level.getBlockState(p.relative(s.getValue(BlockStateProperties.FACING)));
-                if (!(head.getBlock() instanceof PistonHeadBlock)) FakeBase.set(p, Blocks.AIR.defaultBlockState());
+                if (!(head.getBlock() instanceof PistonHeadBlock) && !head.is(Blocks.MOVING_PISTON)) FakeBase.set(p, Blocks.AIR.defaultBlockState());
                 continue;
             }
             if (!(s.getBlock() instanceof RedStoneWireBlock) && !attached(s.getBlock())) continue;

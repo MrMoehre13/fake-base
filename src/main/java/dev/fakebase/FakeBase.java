@@ -23,6 +23,16 @@ import net.minecraft.world.level.block.ChestBlock;
 import net.minecraft.world.level.block.AbstractFurnaceBlock;
 import net.minecraft.world.inventory.BlastFurnaceMenu;
 import net.minecraft.world.inventory.SmokerMenu;
+import net.minecraft.world.inventory.GrindstoneMenu;
+import net.minecraft.world.inventory.SmithingMenu;
+import net.minecraft.world.inventory.StonecutterMenu;
+import net.minecraft.world.inventory.LoomMenu;
+import net.minecraft.world.inventory.CartographyTableMenu;
+import net.minecraft.client.gui.screens.inventory.GrindstoneScreen;
+import net.minecraft.client.gui.screens.inventory.SmithingScreen;
+import net.minecraft.client.gui.screens.inventory.StonecutterScreen;
+import net.minecraft.client.gui.screens.inventory.LoomScreen;
+import net.minecraft.client.gui.screens.inventory.CartographyTableScreen;
 import net.minecraft.world.inventory.BrewingStandMenu;
 import net.minecraft.client.gui.screens.inventory.BrewingStandScreen;
 import net.minecraft.client.gui.screens.inventory.BlastFurnaceScreen;
@@ -94,7 +104,7 @@ public class FakeBase implements ClientModInitializer {
     private static BlockPos mining;
     private static final ArrayDeque<Map.Entry<BlockPos, BlockState>> pending = new ArrayDeque<>();
     private static final List<EndCrystal> crystals = new ArrayList<>();
-    private static int perTick, nextId = -1000;
+    private static int perTick, nextId = -1000, total;
     private static float progress;
     private static long lastMine;
     private static boolean mayFly, flying;
@@ -105,6 +115,7 @@ public class FakeBase implements ClientModInitializer {
 
     @Override
     public void onInitializeClient() {
+        Glass.register();
         ClientCommandRegistrationCallback.EVENT.register((d, a) -> d.register(literal("fakebase")
                 .then(literal("pos1").executes(c -> { pos1 = c.getSource().getPlayer().blockPosition(); say("Ecke 1: " + pos1.toShortString()); return 1; }))
                 .then(literal("pos2").executes(c -> { pos2 = c.getSource().getPlayer().blockPosition(); say("Ecke 2: " + pos2.toShortString()); return 1; }))
@@ -246,6 +257,7 @@ public class FakeBase implements ClientModInitializer {
                 box = state.getValue(ChestBlock.TYPE) == ChestType.RIGHT
                         ? new CompoundContainer(box, other) : new CompoundContainer(other, box);
             }
+            Anim.open(level, pos, state);
             ChestMenu menu = twice ? ChestMenu.sixRows(0, inv, box) : ChestMenu.threeRows(0, inv, box);
             p.containerMenu = menu;
             mc.setScreen(new ContainerScreen(menu, inv, title));
@@ -291,6 +303,26 @@ public class FakeBase implements ClientModInitializer {
             Machines.open(pos, menu);
             p.containerMenu = menu;
             mc.setScreen(new BrewingStandScreen(menu, inv, title));
+        } else if (state.is(Blocks.GRINDSTONE)) {
+            GrindstoneMenu menu = new FakeMenus.Grindstone(inv);
+            p.containerMenu = menu;
+            mc.setScreen(new GrindstoneScreen(menu, inv, title));
+        } else if (state.is(Blocks.SMITHING_TABLE)) {
+            SmithingMenu menu = new FakeMenus.Smithing(inv);
+            p.containerMenu = menu;
+            mc.setScreen(new SmithingScreen(menu, inv, title));
+        } else if (state.is(Blocks.STONECUTTER)) {
+            StonecutterMenu menu = new FakeMenus.Stonecutter(inv);
+            p.containerMenu = menu;
+            mc.setScreen(new StonecutterScreen(menu, inv, title));
+        } else if (state.is(Blocks.LOOM)) {
+            LoomMenu menu = new FakeMenus.Loom(inv);
+            p.containerMenu = menu;
+            mc.setScreen(new LoomScreen(menu, inv, title));
+        } else if (state.is(Blocks.CARTOGRAPHY_TABLE)) {
+            CartographyTableMenu menu = new FakeMenus.Cartography(inv);
+            p.containerMenu = menu;
+            mc.setScreen(new CartographyTableScreen(menu, inv, title));
         } else return false;
         return true;
     }
@@ -299,11 +331,9 @@ public class FakeBase implements ClientModInitializer {
         return chests.computeIfAbsent(pos.immutable(), k -> new SimpleContainer(size));
     }
 
-    private static void title(String text) {
-        Minecraft mc = Minecraft.getInstance();
-        mc.gui.setTimes(8, 40, 12);
-        mc.gui.setSubtitle(Component.literal("MADE BY WW CLAUDE WW").withStyle(ChatFormatting.GRAY));
-        mc.gui.setTitle(Component.literal(text).withStyle(ChatFormatting.AQUA, ChatFormatting.BOLD));
+    /** Anteil der schon aufgebauten Blöcke, 1 = fertig. */
+    static float buildProgress() {
+        return total == 0 ? 1 : 1 - (float) pending.size() / total;
     }
 
     private static void stopMining() {
@@ -406,6 +436,8 @@ public class FakeBase implements ClientModInitializer {
                         e.getKey().getZ() + 0.5, 0, 0.05, 0);
         }
         if (mc.player == null || mc.level != level) { reset(); return; }
+        Anim.tick(mc, level);
+        FakeMenus.tick(mc);
         Redstone.tick(level, mc.player, !pending.isEmpty());
         Physics.tick(level, !pending.isEmpty());
         Explosions.tick(level, mc.player);
@@ -468,6 +500,7 @@ public class FakeBase implements ClientModInitializer {
             mc.player.getAbilities().flying = false;
             int floor = (int) Math.floor(base.spawn().y);
             pending.clear();
+            total = base.blocks().size();
             base.blocks().entrySet().stream()
                     .sorted(Comparator.comparingInt((Map.Entry<BlockPos, BlockState> e) -> e.getKey().getY()))
                     .forEach(e -> pending.add(Map.entry(origin.offset(e.getKey()), e.getValue())));
@@ -480,7 +513,7 @@ public class FakeBase implements ClientModInitializer {
             if (schematic == null) ChestStore.load(mc, origin, chests);
             Vec3 spawn = base.spawn().add(origin.getX(), origin.getY(), origin.getZ());
             mc.player.snapTo(spawn.x, spawn.y, spawn.z, realYaw, realPitch);
-            title("Fake-Base Aktiv");
+            Glass.show("Fake Base aktiv");
         } catch (Exception e) {
             disable(mc, "Fehler");
             say("Konnte Basis nicht laden: " + e.getMessage());
@@ -505,7 +538,8 @@ public class FakeBase implements ClientModInitializer {
             mc.player.experienceLevel = xpLevel;
             mc.player.snapTo(realPos.x, realPos.y, realPos.z, realYaw, realPitch);
             mc.player.setDeltaMovement(Vec3.ZERO);
-            title("FAKE-Base Deaktiviert");
+            total = 0;
+            Glass.show("Fake Base deaktiviert");
             say("Grund: " + reason);
         }
         reset();
@@ -518,6 +552,8 @@ public class FakeBase implements ClientModInitializer {
         crystals.clear();
         chests.clear();
         Redstone.clear();
+        Anim.clear();
+        total = 0;
         Physics.clear();
         Explosions.clear(null);
         Drops.clear(null);

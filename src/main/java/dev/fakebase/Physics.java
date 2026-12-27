@@ -58,7 +58,7 @@ final class Physics {
     private static void wake(ClientLevel level, BlockPos p) {
         if (!FakeBase.inside(p) || react(level, p)) return;
         BlockState s = level.getBlockState(p);
-        if (s.getBlock() instanceof FallingBlock) due.putIfAbsent(p.immutable(), 2);
+        if (s.getBlock() instanceof FallingBlock) due.putIfAbsent(p.immutable(), 1);
         else if (!s.getFluidState().isEmpty())
             due.putIfAbsent(p.immutable(), s.getFluidState().is(FluidTags.LAVA) ? 30 : 5);
     }
@@ -69,7 +69,7 @@ final class Physics {
         if (!FakeBase.inside(below) || !(t.isAir() || t.canBeReplaced() || !t.getFluidState().isEmpty()
                 && t.getCollisionShape(level, below).isEmpty())) return;
         FakeBase.set(p, Blocks.AIR.defaultBlockState());
-        FakeBase.set(below, s);
+        Anim.slide(level, below, s, Direction.DOWN, true, false);
     }
 
     private static boolean same(BlockState s, boolean lava) {
