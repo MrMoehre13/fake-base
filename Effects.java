@@ -36,6 +36,16 @@ final class Effects {
     private static void remove(LocalPlayer p, Holder<MobEffect> effect) {
         effect.value().removeAttributeModifiers(p.getAttributes());
         p.removeEffect(effect);
+        p.setAbsorptionAmount(p.getAbsorptionAmount()); // ohne Effekt fallen die goldenen Herzen weg
+    }
+
+    /** Effekt setzen. Erst der Effekt erlaubt goldene Herzen, sonst bleiben sie bei 0. */
+    static void give(LocalPlayer p, Holder<MobEffect> effect, int duration, int amplifier) {
+        remove(p, effect);
+        p.addEffect(new MobEffectInstance(effect, duration, amplifier));
+        effect.value().addAttributeModifiers(p.getAttributes(), amplifier);
+        mine.put(effect, duration);
+        if (effect.getRegisteredName().equals("minecraft:absorption")) p.setAbsorptionAmount(4 * (amplifier + 1));
     }
 
     /** Milch: alle Effekte weg. */
@@ -63,11 +73,7 @@ final class Effects {
             else {
                 int duration = e.getDuration() < 0 ? -1 : (int) (e.getDuration() * scale);
                 if (duration == 0) continue;
-                remove(p, effect);
-                p.addEffect(new MobEffectInstance(effect, duration, amplifier));
-                effect.value().addAttributeModifiers(p.getAttributes(), amplifier);
-                mine.put(effect, duration);
-                if (name.equals("minecraft:absorption")) p.setAbsorptionAmount(4 * (amplifier + 1));
+                give(p, effect, duration, amplifier);
             }
         }
     }

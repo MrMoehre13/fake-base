@@ -33,6 +33,8 @@ import java.util.*;
 /** Lokale Redstone-Simulation. Kolben bewegen auch Schleim- und Honigstrukturen. */
 final class Redstone {
     private static final Set<BlockPos> parts = new HashSet<>();
+    // eigene Listen, damit nicht jeden Tick alle Bauteile durchsucht werden
+    private static final Set<BlockPos> plates = new HashSet<>(), watchers = new HashSet<>(), sensors = new HashSet<>();
     private static final Set<BlockPos> touched = new HashSet<>();
     private static final Map<BlockPos, Integer> timers = new HashMap<>(); // gedrückte Knöpfe und Platten
     private static final Map<BlockPos, Integer> due = new LinkedHashMap<>(); // geplant, in fester Reihenfolge
@@ -51,10 +53,21 @@ final class Redstone {
                 || b instanceof TntBlock || b instanceof NoteBlock || b instanceof CopperBulbBlock
                 || b instanceof SculkSensorBlock || b instanceof BellBlock || b instanceof PoweredRailBlock) parts.add(p);
         else parts.remove(p);
+        member(plates, p, b instanceof BasePressurePlateBlock);
+        member(watchers, p, b instanceof ObserverBlock || b instanceof ComparatorBlock);
+        member(sensors, p, b instanceof SculkSensorBlock);
         touched.add(p);
     }
 
+    private static void member(Set<BlockPos> set, BlockPos p, boolean in) {
+        if (in) set.add(p);
+        else set.remove(p);
+    }
+
     static void clear() {
+        plates.clear();
+        watchers.clear();
+        sensors.clear();
         parts.clear();
         touched.clear();
         timers.clear();
@@ -93,7 +106,7 @@ final class Redstone {
 
     /** Erschütterung durch Gehen, Bauen oder Abbauen: Sculk-Sensoren in der Nähe schlagen an (ohne Wolle-Abschirmung). */
     static void vibrate(ClientLevel level, BlockPos at) {
-        for (BlockPos p : new ArrayList<>(parts)) {
+        for (BlockPos p : new ArrayList<>(sensors)) {
             BlockState s = level.getBlockState(p);
             if (!(s.getBlock() instanceof SculkSensorBlock) || p.equals(at)
                     || s.getValue(BlockStateProperties.SCULK_SENSOR_PHASE) != SculkSensorPhase.INACTIVE) continue;
@@ -133,7 +146,7 @@ final class Redstone {
 
     /** Items auf Druckplatten: Holz reagiert auf Items, gewichtete Platten zählen sie. */
     private static void itemsOnPlates(ClientLevel level) {
-        for (BlockPos p : new ArrayList<>(parts)) {
+        for (BlockPos p : new ArrayList<>(plates)) {
             BlockState s = level.getBlockState(p);
             boolean weighted = s.getBlock() instanceof WeightedPressurePlateBlock;
             if (!weighted && !s.is(BlockTags.WOODEN_PRESSURE_PLATES)) continue;
@@ -167,9 +180,21 @@ final class Redstone {
         click(level, pos, 0.6f);
     }
 
+    /** Passender Vanilla-Klick für Hebel, Knopf, Platte, Komparator oder Fackel. */
     static void click(ClientLevel level, BlockPos pos, float pitch) {
-        level.playLocalSound(pos.getX() + 0.5, pos.getY() + 0.5, pos.getZ() + 0.5,
-                SoundEvents.LEVER_CLICK, SoundSource.BLOCKS, 0.3f, pitch, false);
+        BlockState s = level.getBlockState(pos);
+        Block b = s.getBlock();
+        boolean on = pitch > 0.55f;
+        String end = on ? ".click_on" : ".click_off";
+        String name;
+        if (b instanceof ButtonBlock) name = (s.is(BlockTags.WOODEN_BUTTONS) ? "block.wooden_button" : "block.stone_button") + end;
+        else if (b instanceof WeightedPressurePlateBlock) name = "block.metal_pressure_plate" + end;
+        else if (b instanceof PressurePlateBlock)
+            name = (s.is(BlockTags.WOODEN_PRESSURE_PLATES) ? "block.wooden_pressure_plate" : "block.stone_pressure_plate") + end;
+        else if (b instanceof ComparatorBlock) name = "block.comparator.click";
+        else if (b instanceof RedstoneTorchBlock) name = "block.redstone_torch.burnout";
+        else name = "block.lever.click";
+        Sounds.block(level, pos, name, 0.5f, b instanceof LeverBlock ? pitch : 1);
     }
 
     /** building = die Basis baut sich noch auf, dann bleibt alles wie gespeichert. */
@@ -188,8 +213,10 @@ final class Redstone {
             List<BlockPos> changed = new ArrayList<>(touched);
             touched.clear();
             reshape(level, changed);
-            wires(level);
-            components(level);
+            wires(level, changed);
+            Set<BlockPos> all = new HashSet<>(changed);
+            all.addAll(touched); // inklusive gerade geändertem Staub
+            components(level, around(all));
         }
         watch(level);
     }
@@ -216,7 +243,7 @@ final class Redstone {
 
     /** Observer und Komparatoren jeden Tick prüfen (auch Behälterinhalte ändern sich). */
     private static void watch(ClientLevel level) {
-        for (BlockPos p : parts) {
+        for (BlockPos p : watchers) {
             BlockState s = level.getBlockState(p);
             if (s.getBlock() instanceof ObserverBlock) {
                 BlockState now = level.getBlockState(p.relative(s.getValue(BlockStateProperties.FACING)));
@@ -245,7 +272,7 @@ final class Redstone {
         now.sort(Comparator.comparingInt(p -> priority(level, p))); // stabil: sonst gilt die Planungsreihenfolge
         for (BlockPos p : now) {
             // Staub schaltet in Vanilla sofort: der nächste Baustein muss den neuen Stand sehen
-            if (!touched.isEmpty()) wires(level);
+            if (!touched.isEmpty()) wires(level, new ArrayList<>(touched));
             BlockState s = level.getBlockState(p);
             Block b = s.getBlock();
             if (b instanceof RedstoneTorchBlock) {
@@ -526,9 +553,35 @@ final class Redstone {
         return power.getOrDefault(p, 0) - 1;
     }
 
-    private static void wires(ClientLevel level) {
+    /** Alle Bauteile höchstens zwei Schritte von einer Änderung entfernt. */
+    private static Set<BlockPos> around(Collection<BlockPos> changed) {
+        Set<BlockPos> near = new LinkedHashSet<>();
+        for (BlockPos c : changed)
+            for (int x = -2; x <= 2; x++)
+                for (int y = -2; y <= 2; y++)
+                    for (int z = -2; z <= 2; z++) {
+                        if (Math.abs(x) + Math.abs(y) + Math.abs(z) > 2) continue;
+                        BlockPos p = c.offset(x, y, z);
+                        if (parts.contains(p)) near.add(p);
+                    }
+        return near;
+    }
+
+    /** Rechnet nur die Staubnetze neu, die an eine Änderung grenzen. */
+    private static void wires(ClientLevel level, Collection<BlockPos> changed) {
         Map<BlockPos, Integer> power = new HashMap<>();
-        for (BlockPos p : parts) if (wire(level, p)) power.put(p, source(level, p));
+        Deque<BlockPos> open = new ArrayDeque<>();
+        Set<BlockPos> network = new HashSet<>();
+        for (BlockPos p : around(changed)) if (wire(level, p) && network.add(p)) open.add(p);
+        while (!open.isEmpty()) {
+            BlockPos p = open.poll();
+            for (Direction d : Direction.Plane.HORIZONTAL)
+                for (int dy = -1; dy <= 1; dy++) {
+                    BlockPos n = p.relative(d).above(dy);
+                    if (parts.contains(n) && wire(level, n) && network.add(n)) open.add(n);
+                }
+        }
+        for (BlockPos p : network) power.put(p, source(level, p));
         for (boolean again = true; again; ) {
             again = false;
             for (var e : power.entrySet()) {
@@ -551,10 +604,10 @@ final class Redstone {
         });
     }
 
-    private static void components(ClientLevel level) {
+    private static void components(ClientLevel level, Set<BlockPos> area) {
         Map<BlockPos, BlockState> next = new HashMap<>();
         List<BlockPos> ignite = new ArrayList<>();
-        for (BlockPos p : parts) {
+        for (BlockPos p : area) {
             BlockState s = level.getBlockState(p);
             Block b = s.getBlock();
             if (b instanceof TntBlock) {
@@ -605,7 +658,12 @@ final class Redstone {
                     on |= level.hasNeighborSignal(lower ? p.above() : p.below());
                 }
                 if (s.getValue(BlockStateProperties.POWERED) != on)
+                {
                     next.put(p, s.setValue(BlockStateProperties.POWERED, on).setValue(BlockStateProperties.OPEN, on));
+                    if (s.getValue(BlockStateProperties.OPEN) != on
+                            && !(b instanceof DoorBlock && s.getValue(BlockStateProperties.DOUBLE_BLOCK_HALF) == DoubleBlockHalf.UPPER))
+                        Sounds.door(level, p, s, on);
+                }
             }
         }
         next.forEach(FakeBase::set);

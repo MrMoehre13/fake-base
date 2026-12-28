@@ -312,7 +312,7 @@ final class Machines {
                 break;
             }
         }
-        if (moved) cooldown.put(p, 7);
+        cooldown.put(p, 7);
     }
 
     private static void dispenser(ClientLevel level, BlockPos p, BlockState s) {

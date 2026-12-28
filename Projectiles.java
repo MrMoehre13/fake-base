@@ -9,6 +9,13 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.component.Fireworks;
 import net.minecraft.core.Direction;
 import net.minecraft.core.particles.ParticleTypes;
+import net.minecraft.world.level.block.*;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.state.properties.BlockStateProperties;
+import net.minecraft.world.level.block.state.properties.DoubleBlockHalf;
+import net.minecraft.world.phys.AABB;
+import java.util.HashSet;
+import java.util.Set;
 import net.minecraft.core.particles.ColorParticleOption;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.item.alchemy.PotionContents;
@@ -167,10 +174,35 @@ final class Projectiles {
             BlockHitResult hit = level.clip(new ClipContext(shot.pos, next, ClipContext.Block.COLLIDER,
                     ClipContext.Fluid.NONE, p));
             boolean landed = hit.getType() != HitResult.Type.MISS;
-            if (!landed && ++shot.age < 100 && FakeBase.near(next)) {
+            BlockPos here = BlockPos.containing(shot.pos);
+            boolean wet = shot.pearl && !level.getFluidState(here).isEmpty();
+            // Stasiskammer: die Falltür schließt sich um die Perle
+            if (shot.pearl && level.getBlockState(here).getCollisionShape(level, here).toAabbs().stream()
+                    .anyMatch(box -> box.move(here).contains(shot.pos))) {
+                level.removeEntity(shot.entity.getId(), Entity.RemovalReason.DISCARDED);
+                it.remove();
+                teleport(level, p, shot.pos);
+                continue;
+            }
+            // Pearl-Catch: die Windkugel trifft eine fliegende Perle
+            if (!shot.pearl && shot.potion == null) {
+                Shot caught = null;
+                for (Shot other : shots)
+                    if (other.pearl && new AABB(other.pos, other.pos).inflate(0.7).clip(shot.pos, next).isPresent())
+                        caught = other;
+                if (caught != null) {
+                    level.removeEntity(shot.entity.getId(), Entity.RemovalReason.DISCARDED);
+                    it.remove();
+                    burst(level, p, caught.pos.subtract(shot.velocity.normalize().scale(0.3)));
+                    continue;
+                }
+            }
+            if (wet) swim(level, shot, here);
+            else shot.age++;
+            if (!landed && shot.age < 100 && FakeBase.near(next)) {
                 shot.pos = next;
-                if (shot.pearl) shot.velocity = shot.velocity.scale(0.99).add(0, -0.03, 0);
-                else if (shot.potion != null) shot.velocity = shot.velocity.scale(0.99).add(0, -0.05, 0);
+                if (shot.pearl && !wet) shot.velocity = shot.velocity.scale(0.99).add(0, -0.03, 0);
+                else if (!shot.pearl && shot.potion != null) shot.velocity = shot.velocity.scale(0.99).add(0, -0.05, 0);
                 shot.entity.setDeltaMovement(Vec3.ZERO);
                 shot.entity.setPos(next.x, next.y, next.z);
                 continue;
@@ -189,6 +221,24 @@ final class Projectiles {
         Vec3 at = hit.getLocation().add(face.getStepX() * 0.31,
                 face == Direction.DOWN ? -1.81 : face.getStepY() * 0.01, face.getStepZ() * 0.31);
         if (!FakeBase.inside(BlockPos.containing(at))) return;
+        teleport(level, p, at);
+    }
+
+    /** Wasser bremst die Perle, Blasensäulen heben sie an oder ziehen sie runter. */
+    private static void swim(ClientLevel level, Shot shot, BlockPos here) {
+        Vec3 v = shot.velocity.scale(0.8).add(0, -0.03, 0);
+        BlockState s = level.getBlockState(here);
+        if (s.is(Blocks.BUBBLE_COLUMN)) {
+            boolean surface = level.getBlockState(here.above()).isAir();
+            double y = s.getValue(BlockStateProperties.DRAG) ? Math.max(-0.3, v.y - 0.03)
+                    : surface ? Math.min(1.8, v.y + 0.1) : Math.min(0.7, v.y + 0.09);
+            v = new Vec3(v.x, y, v.z);
+        }
+        shot.velocity = v;
+    }
+
+    private static void teleport(ClientLevel level, LocalPlayer p, Vec3 at) {
+        if (!FakeBase.inside(BlockPos.containing(at))) return;
         p.snapTo(at.x, at.y, at.z, p.getYRot(), p.getXRot());
         p.setDeltaMovement(Vec3.ZERO);
         Survival.reset(p);
@@ -202,11 +252,51 @@ final class Projectiles {
     private static void burst(ClientLevel level, LocalPlayer p, Vec3 at) {
         level.addParticle(ParticleTypes.GUST_EMITTER_SMALL, at.x, at.y, at.z, 0, 0, 0);
         Sounds.play(level, at, "entity.wind_charge.wind_burst", 1, 1);
+        for (Shot other : shots) { // Perlen werden mitgerissen
+            double d = other.pos.distanceTo(at);
+            if (other.pearl && d < 3.5)
+                other.velocity = other.velocity.add(other.pos.subtract(at).normalize().scale(1.2 * (1 - d / 3.5)));
+        }
+        trigger(level, at);
         double distance = p.position().distanceTo(at);
         if (distance >= 3) return;
         Vec3 away = p.getEyePosition().subtract(at).normalize().scale(1.2 * (1 - distance / 3));
         p.setDeltaMovement(p.getDeltaMovement().multiply(1, 0, 1).add(away));
         Survival.boosted(p.getY());
+    }
+
+    /** Wie in Vanilla: Türen, Falltüren, Zauntore, Hebel, Knöpfe, Glocken und Kerzen reagieren. */
+    private static void trigger(ClientLevel level, Vec3 at) {
+        BlockPos center = BlockPos.containing(at);
+        Set<BlockPos> done = new HashSet<>();
+        for (BlockPos pos : BlockPos.betweenClosed(center.offset(-2, -2, -2), center.offset(2, 2, 2))) {
+            if (!FakeBase.inside(pos) || Vec3.atCenterOf(pos).distanceTo(at) > 2.2) continue;
+            BlockState s = level.getBlockState(pos);
+            Block b = s.getBlock();
+            String id = b.getDescriptionId();
+            if ((b instanceof DoorBlock || b instanceof TrapDoorBlock || b instanceof FenceGateBlock)
+                    && !id.contains("iron") && !s.getValue(BlockStateProperties.POWERED)) {
+                BlockPos base = b instanceof DoorBlock
+                        && s.getValue(BlockStateProperties.DOUBLE_BLOCK_HALF) == DoubleBlockHalf.UPPER
+                        ? pos.below() : pos.immutable();
+                if (!done.add(base)) continue;
+                BlockState next = level.getBlockState(base).cycle(BlockStateProperties.OPEN);
+                FakeBase.set(base, next);
+                if (b instanceof DoorBlock && level.getBlockState(base.above()).is(b))
+                    FakeBase.set(base.above(), level.getBlockState(base.above())
+                            .setValue(BlockStateProperties.OPEN, next.getValue(BlockStateProperties.OPEN)));
+                Sounds.door(level, base, next, next.getValue(BlockStateProperties.OPEN));
+            } else if (b instanceof LeverBlock) {
+                FakeBase.set(pos, s.cycle(BlockStateProperties.POWERED));
+                Redstone.click(level, pos, 0.6f);
+            } else if (b instanceof ButtonBlock || b instanceof BellBlock) {
+                Redstone.use(level, pos.immutable(), s);
+            } else if (id.contains("candle") && s.hasProperty(BlockStateProperties.LIT)
+                    && s.getValue(BlockStateProperties.LIT)) {
+                FakeBase.set(pos, s.setValue(BlockStateProperties.LIT, false));
+                Sounds.block(level, pos, "block.candle.extinguish", 1, 1);
+            }
+        }
     }
 
     static void clear(ClientLevel level) {

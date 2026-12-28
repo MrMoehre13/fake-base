@@ -10,7 +10,14 @@ import net.minecraft.world.inventory.InventoryMenu;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.crafting.*;
 
+import com.google.gson.JsonParser;
+import com.mojang.serialization.JsonOps;
+import net.minecraft.server.packs.PackType;
+import net.minecraft.server.packs.repository.ServerPacksSource;
+
 import java.io.IOException;
+import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -57,19 +64,38 @@ final class Crafting {
         recipes = new ArrayList<>();
         cooking.clear();
         smithing.clear();
-        if (!Files.exists(FILE)) return;
+        if (!Files.exists(FILE)) {
+            vanilla(mc);
+            return;
+        }
         try {
             RegistryOps<Tag> ops = mc.player.registryAccess().createSerializationContext(NbtOps.INSTANCE);
             for (Tag tag : NbtIo.readCompressed(FILE, NbtAccounter.unlimitedHeap()).getListOrEmpty("recipes")) {
-                Recipe.CODEC.parse(ops, tag).result().ifPresent(r -> {
-                    if (r instanceof CraftingRecipe c) recipes.add(c);
-                    else if (r instanceof AbstractCookingRecipe c) cooking.add(c);
-                    else if (r instanceof SmithingRecipe c) smithing.add(c);
-                });
+                Recipe.CODEC.parse(ops, tag).result().ifPresent(Crafting::add);
             }
         } catch (IOException ignored) {
-            // ohne Rezeptdatei bleibt das Ergebnisfeld leer
+            // dann eben nur die Vanilla-Rezepte
         }
+        if (recipes.isEmpty()) vanilla(mc);
+    }
+
+    private static void add(Recipe<?> r) {
+        if (r instanceof CraftingRecipe c) recipes.add(c);
+        else if (r instanceof AbstractCookingRecipe c) cooking.add(c);
+        else if (r instanceof SmithingRecipe c) smithing.add(c);
+    }
+
+    /** Die Vanilla-Rezepte liegen im Spiel selbst, man muss also nichts exportieren. */
+    private static void vanilla(Minecraft mc) {
+        var ops = mc.player.registryAccess().createSerializationContext(JsonOps.INSTANCE);
+        ServerPacksSource.createVanillaPackSource().listResources(PackType.SERVER_DATA, "minecraft", "recipe",
+                (id, supplier) -> {
+                    try (var reader = new InputStreamReader(supplier.get(), StandardCharsets.UTF_8)) {
+                        Recipe.CODEC.parse(ops, JsonParser.parseReader(reader)).result().ifPresent(Crafting::add);
+                    } catch (Exception ignored) {
+                        // einzelnes Rezept überspringen
+                    }
+                });
     }
 
     /** Rezept für ein 3x3-Raster oder null. */

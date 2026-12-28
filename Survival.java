@@ -10,6 +10,7 @@ import net.minecraft.core.component.DataComponents;
 import net.minecraft.core.particles.ParticleTypes;
 import net.minecraft.tags.FluidTags;
 import net.minecraft.world.InteractionHand;
+import net.minecraft.world.effect.MobEffects;
 import net.minecraft.world.food.FoodProperties;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
@@ -22,7 +23,7 @@ import net.minecraft.world.phys.Vec3;
 /** Eigenes Leben, Hunger und Schaden in der Simulation. Echter Schaden beendet Fake Base sofort. */
 public final class Survival {
     private static float realHealth, realSaturation, realAbsorption, health, exhaustion;
-    private static int realFood, air, invulnerable, regenTicks, clock, eatTicks, lungeWait, windAge;
+    private static int realFood, air, invulnerable, clock, eatTicks, lungeWait, windAge;
     private static double glideSpeed;
     private static double fall, lastY;
     private static double windY = Double.NaN; // Fallschaden zählt nach einem Windstoß erst unterhalb davon
@@ -38,7 +39,7 @@ public final class Survival {
         realAbsorption = p.getAbsorptionAmount();
         air = p.getMaxAirSupply();
         exhaustion = 0;
-        invulnerable = regenTicks = eatTicks = lungeWait = 0;
+        invulnerable = eatTicks = lungeWait = 0;
         eating = null;
         dead = false;
         Effects.start(p);
@@ -122,8 +123,10 @@ public final class Survival {
             stack.shrink(1);
             health = 1;
             exhaustion = 0;
-            regenTicks = 900;
-            p.setAbsorptionAmount(8);
+            Effects.clear(p);
+            Effects.give(p, MobEffects.REGENERATION, 900, 1);
+            Effects.give(p, MobEffects.ABSORPTION, 100, 1);
+            Effects.give(p, MobEffects.FIRE_RESISTANCE, 800, 0);
             Minecraft.getInstance().gameRenderer.displayItemActivation(shown);
             for (int i = 0; i < 60; i++)
                 level.addParticle(ParticleTypes.TOTEM_OF_UNDYING, p.getX(), p.getY() + 1, p.getZ(),
@@ -161,11 +164,13 @@ public final class Survival {
         FoodProperties food = stack.get(DataComponents.FOOD);
         if (food != null) p.getFoodData().eat(food);
         if (stack.is(Items.GOLDEN_APPLE)) {
-            p.setAbsorptionAmount(4);
-            regenTicks = 100;
+            Effects.give(p, MobEffects.REGENERATION, 100, 1);
+            Effects.give(p, MobEffects.ABSORPTION, 2400, 0);
         } else if (stack.is(Items.ENCHANTED_GOLDEN_APPLE)) {
-            p.setAbsorptionAmount(16);
-            regenTicks = 400;
+            Effects.give(p, MobEffects.REGENERATION, 400, 1);
+            Effects.give(p, MobEffects.ABSORPTION, 2400, 3);
+            Effects.give(p, MobEffects.RESISTANCE, 6000, 0);
+            Effects.give(p, MobEffects.FIRE_RESISTANCE, 6000, 0);
         }
         if (stack.is(Items.POTION) || stack.is(Items.MILK_BUCKET)) {
             boolean milk = stack.is(Items.MILK_BUCKET);
@@ -298,7 +303,6 @@ public final class Survival {
             else food.setFoodLevel(Math.max(0, food.getFoodLevel() - 1));
         }
         float max = p.getMaxHealth();
-        if (regenTicks > 0 && --regenTicks % 25 == 0) health = Math.min(max, health + 1);
         if (health < max && food.getFoodLevel() >= 20 && food.getSaturationLevel() > 0 && clock % 10 == 0) {
             float used = Math.min(food.getSaturationLevel(), 6);
             health = Math.min(max, health + used / 6);

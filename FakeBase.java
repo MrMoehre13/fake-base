@@ -88,6 +88,12 @@ import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 import org.lwjgl.glfw.GLFW;
+import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
+import net.minecraft.client.KeyMapping;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.resources.Identifier;
+import net.minecraft.world.level.block.entity.SignBlockEntity;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -106,7 +112,11 @@ public class FakeBase implements ClientModInitializer {
     private static float realYaw, realPitch;
     private static GameType realMode;
     private static AABB bounds;
-    private static boolean keyWasDown, invWasDown;
+    private static KeyMapping toggleKey, inventoryKey, pos1Key, pos2Key, saveKey;
+    private static final Map<BlockPos, CompoundTag> data = new HashMap<>(); // Schildtexte usw.
+    private static final Map<BlockPos, CompoundTag> originalData = new HashMap<>();
+    private static List<CompoundTag> entities = new ArrayList<>();
+    private static BlockPos entityOrigin;
     private static int breakDelay, useDelay;
     private static BlockPos mining;
     private static final ArrayDeque<Map.Entry<BlockPos, BlockState>> pending = new ArrayDeque<>();
@@ -122,9 +132,14 @@ public class FakeBase implements ClientModInitializer {
     @Override
     public void onInitializeClient() {
         Glass.register();
+        toggleKey = key("Fake Base: an/aus", GLFW.GLFW_KEY_K);
+        inventoryKey = key("Fake Base: Inventar speichern", GLFW.GLFW_KEY_SEMICOLON);
+        pos1Key = key("Fake Base: Ecke 1", GLFW.GLFW_KEY_UNKNOWN);
+        pos2Key = key("Fake Base: Ecke 2", GLFW.GLFW_KEY_UNKNOWN);
+        saveKey = key("Fake Base: Basis speichern", GLFW.GLFW_KEY_UNKNOWN);
         ClientCommandRegistrationCallback.EVENT.register((d, a) -> d.register(literal("fakebase")
-                .then(literal("pos1").executes(c -> { pos1 = c.getSource().getPlayer().blockPosition(); say("Ecke 1: " + pos1.toShortString()); return 1; }))
-                .then(literal("pos2").executes(c -> { pos2 = c.getSource().getPlayer().blockPosition(); say("Ecke 2: " + pos2.toShortString()); return 1; }))
+                .then(literal("pos1").executes(c -> { corner(Minecraft.getInstance(), true); return 1; }))
+                .then(literal("pos2").executes(c -> { corner(Minecraft.getInstance(), false); return 1; }))
                 .then(literal("save").executes(c -> { save(Minecraft.getInstance()); return 1; }))
                 .then(literal("load").then(argument("name", StringArgumentType.greedyString()).executes(c -> {
                     String name = StringArgumentType.getString(c, "name");
@@ -147,13 +162,14 @@ public class FakeBase implements ClientModInitializer {
             if (!pos.equals(mining) || now - lastMine > 1) { stopMining(); mining = pos.immutable(); progress = 0; }
             lastMine = now;
             progress += p.isCreative() ? 1 : level.getBlockState(pos).getDestroyProgress(p, level, pos);
+            if (now % 4 == 0) Sounds.hit(level, pos, level.getBlockState(pos));
             p.swing(h);
             level.destroyBlockProgress(p.getId(), pos, Math.min(9, (int) (progress * 10)));
             if (progress >= 1) {
                 stopMining();
                 breakDelay = 5;
                 BlockState old = level.getBlockState(pos);
-                level.addDestroyBlockEffect(pos, old);
+                level.levelEvent(2001, pos, Block.getId(old)); // Splitter und Abbaugeräusch
                 SimpleContainer box = chests.remove(pos);
                 boolean shulker = old.getBlock() instanceof ShulkerBoxBlock;
                 if (box != null && !shulker)
@@ -181,7 +197,9 @@ public class FakeBase implements ClientModInitializer {
             boolean fixedShut = state.getBlock() instanceof BarrelBlock || state.is(Blocks.IRON_DOOR) || state.is(Blocks.IRON_TRAPDOOR);
             Property<?> toggle = state.hasProperty(BlockStateProperties.OPEN) && !fixedShut ? BlockStateProperties.OPEN
                     : state.getBlock() instanceof LeverBlock ? BlockStateProperties.POWERED : null;
-            if (inside(clicked) && state.is(Blocks.TNT)
+            if (!p.isShiftKeyDown() && inside(clicked) && Decor.block(level, (LocalPlayer) p, hand, hit)) {
+                p.swing(hand);
+            } else if (inside(clicked) && state.is(Blocks.TNT)
                     && (stack.is(Items.FLINT_AND_STEEL) || stack.is(Items.FIRE_CHARGE))) {
                 Explosions.prime(level, clicked.immutable(), 80);
                 if (!p.isCreative() && stack.is(Items.FIRE_CHARGE)) stack.shrink(1);
@@ -192,6 +210,7 @@ public class FakeBase implements ClientModInitializer {
                 BlockState next = state.cycle(toggle);
                 set(clicked, next);
                 if (state.getBlock() instanceof LeverBlock) Redstone.click(level, clicked, 0.6f);
+                else Sounds.door(level, clicked, next, next.getValue(BlockStateProperties.OPEN));
                 if (next.hasProperty(BlockStateProperties.DOUBLE_BLOCK_HALF)) {
                     BlockPos other = next.getValue(BlockStateProperties.DOUBLE_BLOCK_HALF) == DoubleBlockHalf.LOWER
                             ? clicked.above() : clicked.below();
@@ -209,6 +228,8 @@ public class FakeBase implements ClientModInitializer {
                 return InteractionResult.FAIL;
             } else if (!p.isShiftKeyDown() && inside(clicked) && openGui(p, clicked, state)) {
                 return InteractionResult.FAIL;
+            } else if (Decor.place(level, (LocalPlayer) p, hand, hit)) {
+                p.swing(hand);
             } else if (useItem((LocalPlayer) p, hand)) {
                 return InteractionResult.FAIL;
             } else if (stack.getItem() instanceof BlockItem item) {
@@ -221,6 +242,15 @@ public class FakeBase implements ClientModInitializer {
                         : stack.is(Items.REDSTONE_TORCH) ? Blocks.REDSTONE_WALL_TORCH : null;
                 if (wall != null && face.getAxis().isHorizontal())
                     placed = wall.defaultBlockState().setValue(BlockStateProperties.HORIZONTAL_FACING, face);
+                // Wandschilder und Wandbanner sind eigene Blöcke
+                var key = BuiltInRegistries.BLOCK.getKey(item.getBlock()).getPath();
+                if (face.getAxis().isHorizontal() && (key.endsWith("_sign") || key.endsWith("_banner"))) {
+                    String other = key.endsWith("_hanging_sign") ? key.replace("_hanging_sign", "_wall_hanging_sign")
+                            : key.endsWith("_sign") ? key.replace("_sign", "_wall_sign")
+                            : key.replace("_banner", "_wall_banner");
+                    placed = BuiltInRegistries.BLOCK.getValue(Identifier.fromNamespaceAndPath("minecraft", other))
+                            .defaultBlockState().setValue(BlockStateProperties.HORIZONTAL_FACING, face);
+                }
                 if (placed != null && ctx.canPlace() && inside(at) && placed.canSurvive(level, at)
                         && level.isUnobstructed(placed, at, CollisionContext.empty())) {
                     set(at, Block.updateFromNeighbourShapes(placed, level, at));
@@ -231,6 +261,8 @@ public class FakeBase implements ClientModInitializer {
                     if (Drops.isShulker(stack)) Drops.unpack(stack, container(at, 27));
                     for (Direction d : Direction.values())
                         Redstone.track(at.relative(d), level.getBlockState(at.relative(d)));
+                    Sounds.place(level, at, placed);
+                    if (level.getBlockEntity(at) instanceof SignBlockEntity sign) p.openTextEdit(sign, true);
                     if (!p.isCreative()) stack.shrink(1);
                     p.swing(hand);
                 }
@@ -243,13 +275,17 @@ public class FakeBase implements ClientModInitializer {
             return block(w.isClientSide());
         });
         AttackEntityCallback.EVENT.register((p, w, h, e, hit) -> {
+            if (active && w.isClientSide()) Decor.attack(level, e);
             if (active && w.isClientSide() && crystals.remove(e)) {
                 level.removeEntity(e.getId(), Entity.RemovalReason.DISCARDED);
                 Explosions.explode(level, (LocalPlayer) p, e.position(), 6);
             }
             return block(w.isClientSide());
         });
-        UseEntityCallback.EVENT.register((p, w, h, e, hit) -> block(w.isClientSide()));
+        UseEntityCallback.EVENT.register((p, w, h, e, hit) -> {
+            if (active && w.isClientSide()) Decor.use(level, (LocalPlayer) p, h, e);
+            return block(w.isClientSide());
+        });
 
         ClientPlayConnectionEvents.DISCONNECT.register((handler, mc) -> reset());
         ClientTickEvents.END_CLIENT_TICK.register(FakeBase::tick);
@@ -396,6 +432,11 @@ public class FakeBase implements ClientModInitializer {
             }
             return true;
         }
+        if (stack.has(DataComponents.KINETIC_WEAPON)) { // Speer: Sturmangriff bei gehaltener Taste
+            p.startUsingItem(hand);
+            Sounds.play(level, p.position(), "item.spear.use", 1, 1);
+            return true;
+        }
         if (Combat.use(level, p, hand)) return true;
         if (Armor.equip(p, hand)) return true;
         if (stack.is(Items.SPLASH_POTION) || stack.is(Items.LINGERING_POTION)) {
@@ -410,7 +451,7 @@ public class FakeBase implements ClientModInitializer {
         boolean pearl = stack.is(Items.ENDER_PEARL);
         if (pearl || stack.is(Items.WIND_CHARGE)) {
             if (useDelay == 0) {
-                useDelay = pearl ? 20 : 10;
+                useDelay = 10;
                 Projectiles.shoot(level, p, pearl);
                 p.swing(hand);
                 if (!p.isCreative()) stack.shrink(1);
@@ -430,6 +471,7 @@ public class FakeBase implements ClientModInitializer {
                 BlockState there = level.getBlockState(next);
                 set(next, fluid == Blocks.WATER && there.is(Blocks.LAVA) && there.getFluidState().isSource()
                         ? Blocks.OBSIDIAN.defaultBlockState() : fluid.defaultBlockState());
+                Sounds.block(level, next, fluid == Blocks.LAVA ? "item.bucket.empty_lava" : "item.bucket.empty", 1, 1);
                 if (!p.isCreative()) p.setItemInHand(hand, new ItemStack(Items.BUCKET));
             }
         } else if (inside(at)) {
@@ -437,6 +479,7 @@ public class FakeBase implements ClientModInitializer {
             if ((s.is(Blocks.WATER) || s.is(Blocks.LAVA)) && s.getFluidState().isSource()) {
                 Item full = s.is(Blocks.WATER) ? Items.WATER_BUCKET : Items.LAVA_BUCKET;
                 set(at, Blocks.AIR.defaultBlockState());
+                Sounds.block(level, at, s.is(Blocks.LAVA) ? "item.bucket.fill_lava" : "item.bucket.fill", 1, 1);
                 if (!p.isCreative()) p.setItemInHand(hand, new ItemStack(full));
             }
         }
@@ -468,8 +511,20 @@ public class FakeBase implements ClientModInitializer {
         return bounds.contains(p.getX() + 0.5, p.getY() + 0.5, p.getZ() + 0.5);
     }
 
+    private static void build(BlockPos pos, BlockState state) {
+        set(pos, state);
+        CompoundTag tag = data.get(pos);
+        if (tag != null) Decor.apply(level, pos, tag);
+    }
+
     static void set(BlockPos pos, BlockState state) {
-        originals.putIfAbsent(pos.immutable(), level.getBlockState(pos));
+        BlockState old = level.getBlockState(pos);
+        if (old.isAir() && state.isAir()) return; // große Schematics bestehen meist aus Luft
+        if (!originals.containsKey(pos)) {
+            originals.put(pos.immutable(), old);
+            var be = level.getBlockEntity(pos);
+            if (be != null) originalData.put(pos.immutable(), be.saveWithoutMetadata(level.registryAccess()));
+        }
         level.setBlock(pos, state, 18);
         Redstone.track(pos, state);
         Physics.changed(pos);
@@ -480,29 +535,34 @@ public class FakeBase implements ClientModInitializer {
         if (breakDelay > 0) breakDelay--;
         if (useDelay > 0) useDelay--;
         if (mining != null && level != null && level.getGameTime() - lastMine > 1) stopMining();
-        // Ö liegt auf deutschen Tastaturen auf der GLFW-Taste SEMICOLON
-        boolean inv = mc.screen == null && InputConstants.isKeyDown(mc.getWindow(), GLFW.GLFW_KEY_SEMICOLON);
-        if (inv && !invWasDown && mc.player != null) {
+        while (pos1Key.consumeClick()) corner(mc, true);
+        while (pos2Key.consumeClick()) corner(mc, false);
+        while (saveKey.consumeClick()) if (mc.player != null) save(mc);
+        while (inventoryKey.consumeClick()) if (mc.player != null) {
             if (active) say("Erst Fake Base ausschalten.");
             else try { FakeInventory.save(mc.player); say("Fake-Inventar gespeichert"); }
             catch (Exception e) { say("Fehler: " + e.getMessage()); }
         }
-        invWasDown = inv;
-        boolean down = mc.screen == null && InputConstants.isKeyDown(mc.getWindow(), GLFW.GLFW_KEY_K);
-        if (down && !keyWasDown && mc.player != null) {
-            if (active) disable(mc, "Taste K"); else enable(mc);
+        while (toggleKey.consumeClick()) if (mc.player != null) {
+            if (active) disable(mc, "Taste"); else enable(mc);
         }
-        keyWasDown = down;
         if (!active) return;
         if (mc.player != null && mc.level == level) Crafting.tick(mc);
-        for (int i = 0; i < perTick && !pending.isEmpty() && mc.level == level; i++) {
+        long stop = System.nanoTime() + 8_000_000; // höchstens 8 ms pro Tick, sonst ruckelt es
+        for (int i = 0; i < perTick && !pending.isEmpty() && mc.level == level && System.nanoTime() < stop; i++) {
             var e = pending.poll();
-            set(e.getKey(), e.getValue());
+            build(e.getKey(), e.getValue());
             if (i % Math.max(1, perTick / 8) == 0 && !e.getValue().isAir())
                 level.addParticle(ParticleTypes.END_ROD, e.getKey().getX() + 0.5, e.getKey().getY() + 1,
                         e.getKey().getZ() + 0.5, 0, 0.05, 0);
         }
         if (mc.player == null || mc.level != level) { reset(); return; }
+        if (pending.isEmpty() && entityOrigin != null) {
+            Decor.spawn(level, entityOrigin, entities);
+            entityOrigin = null;
+        }
+        inventory(mc);
+        charge(mc);
         Anim.tick(mc, level);
         FakeMenus.tick(mc);
         Redstone.tick(level, mc.player, !pending.isEmpty());
@@ -522,13 +582,13 @@ public class FakeBase implements ClientModInitializer {
 
     // Format: Zeile 1 = Größe und Spielerposition, danach x y z Block-ID relativ zur Ecke
     private static void save(Minecraft mc) {
+        if (active) { say("Erst Fake Base ausschalten."); return; }
         if (pos1 == null || pos2 == null) { say("Erst pos1 und pos2 setzen."); return; }
         BlockPos min = BlockPos.min(pos1, pos2), max = BlockPos.max(pos1, pos2);
         int sx = max.getX() - min.getX() + 1, sy = max.getY() - min.getY() + 1, sz = max.getZ() - min.getZ() + 1;
-        Vec3 p = mc.player.position();
-        if (!new AABB(min.getX(), min.getY(), min.getZ(), max.getX() + 1, max.getY() + 1, max.getZ() + 1).contains(p)) {
-            say("Stell dich zum Speichern in die Basis, an deinen Startpunkt."); return;
-        }
+        Vec3 p = mc.player.position(); // Startpunkt: eigene Position, sonst die Mitte
+        if (!new AABB(min.getX(), min.getY(), min.getZ(), max.getX() + 1, max.getY() + 1, max.getZ() + 1).contains(p))
+            p = new Vec3(min.getX() + sx / 2.0, min.getY() + 1, min.getZ() + sz / 2.0);
         List<String> lines = new ArrayList<>();
         lines.add(sx + " " + sy + " " + sz + " " + (p.x - min.getX()) + " " + (p.y - min.getY()) + " " + (p.z - min.getZ()));
         for (BlockPos b : BlockPos.betweenClosed(min, max)) {
@@ -538,9 +598,11 @@ public class FakeBase implements ClientModInitializer {
         try {
             Files.write(FILE, lines);
             int count = ChestStore.save(mc, min, max);
+            Decor.save(mc, min, max);
             Crafting.export(mc);
             schematic = null;
-            say(count < 0 ? "Basis gespeichert, Kisteninhalte nur im Singleplayer." : "Basis gespeichert, " + count + " Behälter.");
+            say("Gespeichert: " + sx + "x" + sy + "x" + sz + (sy == 1 ? " (nur 1 Block hoch!)" : "")
+                    + (count < 0 ? ", Behälterinhalte nur im Singleplayer" : ", " + count + " Behälter"));
         }
         catch (Exception e) { say("Fehler: " + e.getMessage()); }
     }
@@ -550,6 +612,7 @@ public class FakeBase implements ClientModInitializer {
         if (mc.player.isPassenger() || !mc.player.onGround()) { say("Nur zu Fuß und auf dem Boden."); return; }
         try {
             Schematics.Base base = schematic == null ? Schematics.saved(FILE) : Schematics.load(mc.level, schematic);
+            if (schematic == null) Decor.loadSaved(base);
             Vec3 p = mc.player.position();
             Vec3 corner = p.subtract(base.spawn());
             BlockPos origin = BlockPos.containing(corner.x + 0.5, corner.y + 0.5, corner.z + 0.5);
@@ -573,6 +636,10 @@ public class FakeBase implements ClientModInitializer {
             mc.player.getAbilities().flying = false;
             int floor = (int) Math.floor(base.spawn().y);
             pending.clear();
+            data.clear();
+            base.data().forEach((rel, tag) -> data.put(origin.offset(rel), tag));
+            entities = base.entities();
+            entityOrigin = origin;
             total = base.blocks().size();
             base.blocks().entrySet().stream()
                     .sorted(Comparator.comparingInt((Map.Entry<BlockPos, BlockState> e) -> e.getKey().getY()))
@@ -580,11 +647,14 @@ public class FakeBase implements ClientModInitializer {
             // Boden sofort setzen, damit man nicht fällt; der Rest baut sich in ca. 3 Sekunden auf
             while (!pending.isEmpty() && pending.peek().getKey().getY() < origin.getY() + floor) {
                 var e = pending.poll();
-                set(e.getKey(), e.getValue());
+                build(e.getKey(), e.getValue());
             }
             perTick = Math.max(1, pending.size() / 60);
             if (schematic == null) ChestStore.load(mc, origin, chests);
-            else Schematics.fill(mc, origin, base, chests);
+            else {
+                Schematics.fill(mc, origin, base, chests);
+                if (Schematics.missing > 0) say(Schematics.missing + " unbekannte Blöcke wurden ausgelassen.");
+            }
             Vec3 spawn = base.spawn().add(origin.getX(), origin.getY(), origin.getZ());
             mc.player.snapTo(spawn.x, spawn.y, spawn.z, realYaw, realPitch);
             Survival.reset(mc.player);
@@ -599,6 +669,8 @@ public class FakeBase implements ClientModInitializer {
         if (!active) return;
         if (mc.level == level && mc.player != null) {
             originals.forEach((pos, state) -> level.setBlock(pos, state, 18));
+            originalData.forEach((pos, tag) -> Decor.apply(level, pos, tag));
+            Decor.clear(level);
             mc.player.closeContainer();
             stopMining();
             pending.clear();
@@ -626,6 +698,10 @@ public class FakeBase implements ClientModInitializer {
     private static void reset() {
         active = false;
         originals.clear();
+        originalData.clear();
+        data.clear();
+        entityOrigin = null;
+        Decor.clear(null);
         pending.clear();
         crystals.clear();
         chests.clear();
@@ -641,6 +717,44 @@ public class FakeBase implements ClientModInitializer {
         realMode = null;
         mining = null;
         level = null;
+    }
+
+    private static KeyMapping key(String name, int code) {
+        return KeyBindingHelper.registerKeyBinding(
+                new KeyMapping(name, InputConstants.Type.KEYSYM, code, KeyMapping.Category.MISC));
+    }
+
+    /** Ecke = angeschauter Block, ohne Block die eigene Position. */
+    private static void corner(Minecraft mc, boolean first) {
+        if (mc.player == null) return;
+        BlockPos at = mc.hitResult instanceof BlockHitResult hit && hit.getType() == HitResult.Type.BLOCK
+                ? hit.getBlockPos() : mc.player.blockPosition();
+        if (first) pos1 = at.immutable();
+        else pos2 = at.immutable();
+        say((first ? "Ecke 1: " : "Ecke 2: ") + at.toShortString());
+    }
+
+    /** Ohne Server bleiben Items im 2x2-Feld sonst für immer liegen. */
+    private static void inventory(Minecraft mc) {
+        if (mc.screen != null) return;
+        var menu = mc.player.inventoryMenu;
+        for (int i = 1; i <= 4; i++) {
+            var slot = menu.getSlot(i);
+            if (slot.hasItem()) mc.player.getInventory().add(slot.remove(slot.getItem().getCount()));
+        }
+        if (!menu.getCarried().isEmpty()) {
+            mc.player.getInventory().add(menu.getCarried());
+            menu.setCarried(ItemStack.EMPTY);
+        }
+    }
+
+    /** Speer im Sturmangriff: trifft Kristalle vor einem. */
+    private static void charge(Minecraft mc) {
+        LocalPlayer p = mc.player;
+        if (!p.isUsingItem() || !p.getUseItem().has(DataComponents.KINETIC_WEAPON)
+                || p.getDeltaMovement().horizontalDistance() < 0.15) return;
+        Vec3 eye = p.getEyePosition();
+        shootCrystal(level, p, eye, eye.add(p.getLookAngle().scale(4)));
     }
 
     private static void say(String text) {

@@ -58,9 +58,29 @@ final class Physics {
     private static void wake(ClientLevel level, BlockPos p) {
         if (!FakeBase.inside(p) || react(level, p)) return;
         BlockState s = level.getBlockState(p);
+        if (bubbles(level, p, s)) return;
         if (s.getBlock() instanceof FallingBlock) due.putIfAbsent(p.immutable(), 1);
         else if (!s.getFluidState().isEmpty())
             due.putIfAbsent(p.immutable(), s.getFluidState().is(FluidTags.LAVA) ? 30 : 5);
+    }
+
+    /** Wasserquellen über Seelensand oder Magma werden zu Blasensäulen (für Stasiskammern). */
+    private static boolean bubbles(ClientLevel level, BlockPos p, BlockState s) {
+        boolean water = s.is(Blocks.WATER) && s.getFluidState().isSource(), column = s.is(Blocks.BUBBLE_COLUMN);
+        if (!water && !column) return false;
+        BlockState below = level.getBlockState(p.below());
+        BlockState wanted = below.is(Blocks.BUBBLE_COLUMN) ? below
+                : below.is(Blocks.SOUL_SAND) || below.is(Blocks.MAGMA_BLOCK)
+                ? Blocks.BUBBLE_COLUMN.defaultBlockState()
+                .setValue(BlockStateProperties.DRAG, below.is(Blocks.MAGMA_BLOCK)) : null;
+        if (wanted == null) {
+            if (!column) return false;
+            FakeBase.set(p, Blocks.WATER.defaultBlockState());
+            return true;
+        }
+        if (wanted == s) return false;
+        FakeBase.set(p, wanted);
+        return true;
     }
 
     private static void fall(ClientLevel level, BlockPos p) {
