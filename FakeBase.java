@@ -93,6 +93,7 @@ import net.minecraft.client.KeyMapping;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.resources.Identifier;
+import net.minecraft.tags.BlockTags;
 import net.minecraft.world.level.block.entity.SignBlockEntity;
 
 import java.nio.file.Files;
@@ -176,8 +177,11 @@ public class FakeBase implements ClientModInitializer {
                     for (int i = 0; i < box.getContainerSize(); i++) Drops.spawn(level, pos, box.getItem(i));
                 if (shulker && (!p.isCreative() || box != null && !box.isEmpty()))
                     Drops.spawn(level, pos, Drops.shulker(old, box));
-                else if (!shulker && !p.isCreative() && p.hasCorrectToolForDrops(old))
-                    Drops.spawn(level, pos, Drops.loot(old));
+                else if (!shulker && !p.isCreative() && !Farming.harvest(level, pos, old) && p.hasCorrectToolForDrops(old))
+                    Drops.spawn(level, pos, p.getMainHandItem().is(Items.SHEARS) && old.is(BlockTags.LEAVES)
+                            ? new ItemStack(old.getBlock().asItem()) : Drops.loot(old));
+                if (old.getDestroySpeed(level, pos) > 0 && p.getMainHandItem().has(DataComponents.TOOL))
+                    Farming.damage(level, (LocalPlayer) p, p.getMainHandItem());
                 Survival.exhaust(0.005f);
                 set(pos, Blocks.AIR.defaultBlockState());
                 Redstone.vibrate(level, pos);
@@ -198,6 +202,8 @@ public class FakeBase implements ClientModInitializer {
             Property<?> toggle = state.hasProperty(BlockStateProperties.OPEN) && !fixedShut ? BlockStateProperties.OPEN
                     : state.getBlock() instanceof LeverBlock ? BlockStateProperties.POWERED : null;
             if (!p.isShiftKeyDown() && inside(clicked) && Decor.block(level, (LocalPlayer) p, hand, hit)) {
+                p.swing(hand);
+            } else if (inside(clicked) && Farming.use(level, (LocalPlayer) p, hand, hit)) {
                 p.swing(hand);
             } else if (inside(clicked) && state.is(Blocks.TNT)
                     && (stack.is(Items.FLINT_AND_STEEL) || stack.is(Items.FIRE_CHARGE))) {
@@ -529,6 +535,7 @@ public class FakeBase implements ClientModInitializer {
         Redstone.track(pos, state);
         Physics.changed(pos);
         Machines.track(pos, state);
+        Farming.track(pos, state);
     }
 
     private static void tick(Minecraft mc) {
@@ -567,6 +574,7 @@ public class FakeBase implements ClientModInitializer {
         FakeMenus.tick(mc);
         Redstone.tick(level, mc.player, !pending.isEmpty());
         Physics.tick(level, !pending.isEmpty());
+        Farming.tick(level, !pending.isEmpty());
         Explosions.tick(level, mc.player);
         Machines.tick(mc, level, !pending.isEmpty());
         Drops.tick(level, mc.player);
@@ -712,6 +720,7 @@ public class FakeBase implements ClientModInitializer {
         Explosions.clear(null);
         Drops.clear(null);
         Machines.clear();
+        Farming.clear();
         Projectiles.clear(null);
         Combat.clear(null);
         realMode = null;

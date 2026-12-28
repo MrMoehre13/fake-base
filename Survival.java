@@ -253,6 +253,7 @@ public final class Survival {
         if (ground && windAge > 5) {
             double height = Double.isNaN(windY) ? fall : Math.min(fall, Math.max(0, windY - y));
             var under = level.getBlockState(p.blockPosition().below());
+            if (height > 0.75) Farming.trample(level, p);
             if (height > 3 && !soft && !(under.is(Blocks.SLIME_BLOCK) && !p.isCrouching())) {
                 float damage = (float) Math.ceil(height - 3);
                 if (under.is(Blocks.HAY_BLOCK) || under.is(Blocks.HONEY_BLOCK)) damage *= 0.2f;
